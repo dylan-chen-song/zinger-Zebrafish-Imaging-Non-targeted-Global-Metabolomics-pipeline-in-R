@@ -29,12 +29,12 @@ server <- function(input, output, session) {
     logs = setNames(rep("", 6),
                     c("s1","s2","s3","s4","s5","s6")),
 
-    # Upload & registry state
-    uploads          = NULL,  # data.frame(imzml, basename, mode, sample_guess)
-    sample_registry  = NULL,  # named list: sample -> list(POS=path, NEG=path)
-    sample_groups    = NULL,  # named char: sample -> group
-    active_comparisons = NULL,# list of list(ctrl=, treat=)
-    upload_status_msg  = ""
+    # File pool / registry / groups / comparisons
+    file_pool         = character(0),  # absolute paths waiting to be assigned
+    file_registry     = NULL,          # data.frame(sample_id, mode, path, basename)
+    groups            = list(),        # name -> character vector of sample_ids
+    comparisons       = list(),        # list(list(ctrl=group_name, treat=group_name))
+    upload_status_msg = ""
   )
 
   # No upload_dir — shinyFiles returns absolute paths we read in place.
@@ -75,10 +75,11 @@ server <- function(input, output, session) {
     rv$logs[["s1"]] <- ""
     withProgress(message = "Step 1 — Import & bin", value = 0.1, {
       tryCatch({
-        imzml <- if (!is.null(rv$sample_registry) &&
-                     !is.null(rv$sample_registry[[input$sample]]) &&
-                     !is.null(rv$sample_registry[[input$sample]][[input$mode]])) {
-          rv$sample_registry[[input$sample]][[input$mode]]
+        reg <- sample_registry_nested()
+        imzml <- if (!is.null(reg) &&
+                     !is.null(reg[[input$sample]]) &&
+                     !is.null(reg[[input$sample]][[input$mode]])) {
+          reg[[input$sample]][[input$mode]]
         } else {
           file.path(cfg$data_dir,
                     cfg$samples[[input$sample]][[input$mode]])
@@ -478,14 +479,15 @@ server <- function(input, output, session) {
     paste(prefix_toks, collapse = "_")
   }
 
-  # Append absolute paths to rv$uploads. Filters out non-imzML and files
-  # whose sibling .ibd is missing.
-  .add_paths <- function(paths) {
+  # ====================================================================
+  # 1. File pool — collect absolute paths to .imzML files
+  # ====================================================================
+
+  # Add paths to the pool. Drops non-imzML and files missing a sibling .ibd.
+  .add_to_pool <- function(paths) {
     paths <- unique(paths)
     is_imzml <- grepl("\\.imz[mM][lL]$", paths)
-    ignored  <- paths[!is_imzml]          # silently drop .ibd / others
     paths    <- paths[is_imzml]
-    if (length(paths) == 0 && length(ignored) == 0) return()
 
     has_ibd <- vapply(paths, function(f) {
       file.exists(sub("\\.imz[mM][lL]$", ".ibd", f)) ||
@@ -494,37 +496,23 @@ server <- function(input, output, session) {
     missing_ibd <- paths[!has_ibd]
     paths       <- paths[has_ibd]
 
-    # Keep existing rows and add new distinct paths.
-    existing <- if (is.null(rv$uploads)) character(0) else rv$uploads$imzml
-    new_paths <- setdiff(paths, existing)
-
+    new_paths <- setdiff(paths, rv$file_pool)
     if (length(new_paths) == 0 && length(missing_ibd) == 0) {
-      rv$upload_status_msg <- "[files] nothing new to add."
+      rv$upload_status_msg <- "[pool] nothing new to add."
       return()
     }
+    rv$file_pool <- c(rv$file_pool, new_paths)
 
-    if (length(new_paths) > 0) {
-      new_df <- data.frame(
-        imzml        = new_paths,
-        basename     = basename(new_paths),
-        mode         = vapply(new_paths, .detect_mode,   character(1)),
-        sample_guess = vapply(new_paths, .guess_sample,  character(1)),
-        stringsAsFactors = FALSE
-      )
-      rv$uploads <- if (is.null(rv$uploads)) new_df else rbind(rv$uploads, new_df)
-    }
-
-    msg <- sprintf("[files] added %d path(s); total %d.",
-                   length(new_paths),
-                   if (is.null(rv$uploads)) 0L else nrow(rv$uploads))
+    msg <- sprintf("[pool] +%d  (pool now %d files)",
+                   length(new_paths), length(rv$file_pool))
     if (length(missing_ibd) > 0) {
-      msg <- paste0(msg, "\n[files] skipped (no sibling .ibd): ",
+      msg <- paste0(msg, "\n[pool] skipped (no sibling .ibd): ",
                     paste(basename(missing_ibd), collapse = ", "))
     }
     rv$upload_status_msg <- msg
   }
 
-  # ---- shinyFiles server-side picker ----
+  # shinyFiles server-side picker.
   if (requireNamespace("shinyFiles", quietly = TRUE)) {
     shinyFiles::shinyFileChoose(
       input, "pick_files",
@@ -534,141 +522,284 @@ server <- function(input, output, session) {
     observeEvent(input$pick_files, {
       sel <- shinyFiles::parseFilePaths(FILE_ROOTS, input$pick_files)
       if (nrow(sel) == 0) return()
-      .add_paths(as.character(sel$datapath))
+      .add_to_pool(as.character(sel$datapath))
     })
   }
 
-  # ---- manual path paste fallback ----
+  # Manual path paste fallback.
   observeEvent(input$add_manual_path, {
     p <- trimws(input$manual_path %||% "")
     if (!nzchar(p)) return()
     if (!file.exists(p)) {
-      rv$upload_status_msg <- sprintf("[files] path not found: %s", p)
+      rv$upload_status_msg <- sprintf("[pool] path not found: %s", p)
       return()
     }
-    .add_paths(p)
+    .add_to_pool(p)
     updateTextInput(session, "manual_path", value = "")
-  })
-
-  observeEvent(input$clear_uploads, {
-    rv$uploads <- NULL
-    rv$sample_registry <- NULL
-    rv$sample_groups   <- NULL
-    rv$upload_status_msg <- "[files] list cleared."
-    updateSelectInput(session, "sample", choices = SAMPLE_NAMES)
   })
 
   output$upload_status <- renderText(rv$upload_status_msg)
 
-  # Per-row editor UI (regenerated whenever rv$uploads changes).
-  output$upload_registry_ui <- renderUI({
-    df <- rv$uploads
-    if (is.null(df) || nrow(df) == 0) {
-      return(helpText("No files uploaded yet."))
+  # Refresh the pool dropdown and auto-fill Sample ID / Mode based on
+  # the currently selected pool file.
+  observe({
+    pool <- rv$file_pool
+    if (length(pool) == 0) {
+      updateSelectInput(session, "pool_pick", choices = character(0))
+      return()
     }
-    header <- fluidRow(
-      column(5, strong("file")),
-      column(1, strong("mode")),
-      column(3, strong("sample")),
-      column(3, strong("group"))
+    labels <- sprintf("%s  [%s]", basename(pool), dirname(pool))
+    choices <- setNames(pool, labels)
+    updateSelectInput(session, "pool_pick", choices = choices,
+                      selected = input$pool_pick %||% pool[1])
+  })
+
+  # When the user switches pool selection, auto-populate guess fields.
+  observeEvent(input$pool_pick, {
+    p <- input$pool_pick
+    if (is.null(p) || !nzchar(p)) return()
+    updateTextInput(session, "assign_sample_id",
+                    value = .guess_sample(p))
+    updateRadioButtons(session, "assign_mode",
+                       selected = .detect_mode(p))
+  }, ignoreInit = TRUE)
+
+  # ====================================================================
+  # 2. Register a pool file into the file registry
+  # ====================================================================
+  observeEvent(input$assign_register, {
+    p <- input$pool_pick
+    sid <- trimws(input$assign_sample_id %||% "")
+    m <- input$assign_mode
+    if (is.null(p) || !nzchar(p)) {
+      showNotification("No file selected from the pool.", type = "warning"); return()
+    }
+    if (!nzchar(sid)) {
+      showNotification("Please enter a sample ID.", type = "warning"); return()
+    }
+    if (is.null(m) || !(m %in% c("POS","NEG"))) {
+      showNotification("Please pick POS or NEG.", type = "warning"); return()
+    }
+
+    df <- rv$file_registry
+    if (!is.null(df) && any(df$sample_id == sid & df$mode == m)) {
+      showNotification(sprintf("Registry already has %s / %s.", sid, m),
+                       type = "error"); return()
+    }
+
+    new_row <- data.frame(
+      sample_id = sid, mode = m, path = p, basename = basename(p),
+      stringsAsFactors = FALSE
     )
-    rows <- lapply(seq_len(nrow(df)), function(i) {
-      fluidRow(
-        column(5, tags$code(df$basename[i])),
-        column(1, tags$code(df$mode[i])),
-        column(3, textInput(paste0("upl_sample_", i), NULL,
-                            value = df$sample_guess[i])),
-        column(3, textInput(paste0("upl_group_", i),  NULL,
-                            value = df$sample_guess[i],
-                            placeholder = "group label"))
-      )
-    })
-    tagList(header, hr(), do.call(tagList, rows))
+    rv$file_registry <- if (is.null(df)) new_row else rbind(df, new_row)
+
+    # Remove the committed file from the pool.
+    rv$file_pool <- setdiff(rv$file_pool, p)
+    rv$upload_status_msg <- sprintf("[registry] registered %s / %s -> %s",
+                                    sid, m, basename(p))
   })
 
-  observeEvent(input$register_uploads, {
-    df <- rv$uploads
+  # ====================================================================
+  # 3. File registry display + delete
+  # ====================================================================
+  output$registry_table <- renderTable({
+    df <- rv$file_registry
+    if (is.null(df) || nrow(df) == 0)
+      return(data.frame(row = integer(0), sample_id = character(0),
+                        mode = character(0), basename = character(0)))
+    data.frame(row = seq_len(nrow(df)),
+               sample_id = df$sample_id,
+               mode      = df$mode,
+               basename  = df$basename,
+               path      = df$path,
+               stringsAsFactors = FALSE)
+  })
+
+  # Keep the "row to remove" dropdown in sync with the registry.
+  observe({
+    df <- rv$file_registry
     if (is.null(df) || nrow(df) == 0) {
-      showNotification("Nothing to register — upload files first.",
-                       type = "warning"); return()
+      updateSelectInput(session, "registry_delete_idx", choices = character(0))
+      return()
     }
-    reg    <- list()
-    groups <- c()
+    labels <- sprintf("%d: %s / %s  (%s)",
+                      seq_len(nrow(df)), df$sample_id, df$mode, df$basename)
+    updateSelectInput(session, "registry_delete_idx",
+                      choices = setNames(as.character(seq_len(nrow(df))), labels))
+  })
+
+  observeEvent(input$registry_delete, {
+    idx <- suppressWarnings(as.integer(input$registry_delete_idx))
+    df  <- rv$file_registry
+    if (is.null(df) || length(idx) == 0 || is.na(idx) ||
+        idx < 1 || idx > nrow(df)) return()
+
+    removed_sid <- df$sample_id[idx]
+    df <- df[-idx, , drop = FALSE]
+    rv$file_registry <- if (nrow(df) == 0) NULL else df
+
+    # If the sample_id no longer has any rows, prune it from all groups.
+    still_has <- !is.null(rv$file_registry) && any(rv$file_registry$sample_id == removed_sid)
+    if (!still_has && length(rv$groups) > 0) {
+      rv$groups <- lapply(rv$groups, function(g) setdiff(g, removed_sid))
+    }
+    rv$upload_status_msg <- sprintf("[registry] removed row %d (%s)", idx, removed_sid)
+  })
+
+  # The sidebar sample dropdown draws from the unique sample_ids.
+  observe({
+    df <- rv$file_registry
+    if (is.null(df) || nrow(df) == 0) {
+      updateSelectInput(session, "sample", choices = SAMPLE_NAMES)
+    } else {
+      updateSelectInput(session, "sample",
+                        choices = unique(df$sample_id))
+    }
+  })
+
+  # Nested sample_registry for downstream consumers (Step 1 lookup).
+  sample_registry_nested <- reactive({
+    df <- rv$file_registry
+    if (is.null(df) || nrow(df) == 0) return(NULL)
+    reg <- list()
     for (i in seq_len(nrow(df))) {
-      s <- trimws(input[[paste0("upl_sample_", i)]] %||% "")
-      g <- trimws(input[[paste0("upl_group_",  i)]] %||% "")
-      if (!nzchar(s)) next
+      s <- df$sample_id[i]; m <- df$mode[i]
       if (is.null(reg[[s]])) reg[[s]] <- list()
-      reg[[s]][[df$mode[i]]] <- df$imzml[i]
-      if (nzchar(g)) groups[s] <- g
+      reg[[s]][[m]] <- df$path[i]
     }
-    if (length(reg) == 0) {
-      showNotification("All sample names are empty.", type = "error"); return()
-    }
-    rv$sample_registry <- reg
-    rv$sample_groups   <- groups
-    updateSelectInput(session, "sample", choices = names(reg))
-    showNotification(sprintf("Registered %d sample(s).", length(reg)),
-                     type = "message")
+    reg
   })
 
-  output$active_registry_table <- renderTable({
-    reg <- rv$sample_registry
-    if (is.null(reg)) {
-      return(data.frame(source = "config.yaml",
-                        samples = paste(names(cfg$samples), collapse = ", "),
-                        stringsAsFactors = FALSE))
+  # ====================================================================
+  # 4. Groups — indexed lists over sample_ids
+  # ====================================================================
+
+  # Render the member checkbox group using current registry sample_ids.
+  output$group_members_ui <- renderUI({
+    df <- rv$file_registry
+    sids <- if (is.null(df) || nrow(df) == 0) character(0) else unique(df$sample_id)
+    if (length(sids) == 0) {
+      return(helpText("Register at least one file before creating groups."))
     }
-    rows <- list()
-    for (s in names(reg)) {
-      for (m in names(reg[[s]])) {
-        rows[[length(rows) + 1]] <- data.frame(
-          sample = s, mode = m,
-          group  = if (is.null(rv$sample_groups[[s]])) "" else rv$sample_groups[[s]],
-          file   = basename(reg[[s]][[m]]),
-          stringsAsFactors = FALSE
-        )
+    checkboxGroupInput("group_members",
+                       "Tick sample IDs that belong to this group:",
+                       choices = sids, inline = TRUE)
+  })
+
+  observeEvent(input$group_create, {
+    nm <- trimws(input$group_name %||% "")
+    mb <- input$group_members
+    if (!nzchar(nm)) {
+      showNotification("Give the group a name.", type = "warning"); return()
+    }
+    if (length(mb) == 0) {
+      showNotification("Tick at least one member.", type = "warning"); return()
+    }
+    if (nm %in% names(rv$groups)) {
+      showNotification(sprintf("Group '%s' already exists.", nm),
+                       type = "error"); return()
+    }
+    rv$groups[[nm]] <- mb
+    updateTextInput(session, "group_name", value = "")
+    rv$upload_status_msg <- sprintf("[groups] created '%s' with %d member(s)",
+                                    nm, length(mb))
+  })
+
+  output$groups_table <- renderTable({
+    g <- rv$groups
+    if (length(g) == 0)
+      return(data.frame(group = character(0), members = character(0)))
+    data.frame(
+      group   = names(g),
+      size    = vapply(g, length, integer(1)),
+      members = vapply(g, paste, character(1), collapse = ", "),
+      stringsAsFactors = FALSE
+    )
+  })
+
+  # Keep the group-delete and comparison-picker dropdowns in sync.
+  observe({
+    names_g <- names(rv$groups) %||% character(0)
+    updateSelectInput(session, "group_delete_name", choices = names_g)
+    updateSelectInput(session, "comp_ctrl",  choices = names_g)
+    updateSelectInput(session, "comp_treat", choices = names_g)
+  })
+
+  observeEvent(input$group_delete, {
+    nm <- input$group_delete_name
+    if (is.null(nm) || !nzchar(nm)) return()
+    rv$groups[[nm]] <- NULL
+    # Drop any comparison referencing the deleted group.
+    rv$comparisons <- Filter(function(c) !(c$ctrl == nm || c$treat == nm),
+                             rv$comparisons)
+    rv$upload_status_msg <- sprintf("[groups] removed '%s'", nm)
+  })
+
+  # ====================================================================
+  # 5. Comparisons — pairs of group names
+  # ====================================================================
+  observeEvent(input$comp_add, {
+    c_nm <- input$comp_ctrl; t_nm <- input$comp_treat
+    if (is.null(c_nm) || is.null(t_nm) || !nzchar(c_nm) || !nzchar(t_nm)) {
+      showNotification("Pick both ctrl and treat groups.", type = "warning"); return()
+    }
+    if (c_nm == t_nm) {
+      showNotification("Ctrl and treat must differ.", type = "warning"); return()
+    }
+    # Reject exact duplicate.
+    for (cmp in rv$comparisons) {
+      if (cmp$ctrl == c_nm && cmp$treat == t_nm) {
+        showNotification("This comparison already exists.", type = "error"); return()
       }
     }
-    do.call(rbind, rows)
+    rv$comparisons[[length(rv$comparisons) + 1L]] <-
+      list(ctrl = c_nm, treat = t_nm)
   })
 
-  # Build pairwise comparisons from groups: first group = control, rest = treat.
-  observeEvent(input$gen_comparisons, {
-    grp <- rv$sample_groups
-    if (is.null(grp) || length(grp) == 0) {
-      showNotification("Register samples with group labels first.",
-                       type = "warning"); return()
+  output$comparisons_table <- renderTable({
+    comps <- rv$comparisons
+    if (length(comps) == 0)
+      return(data.frame(row = integer(0), ctrl = character(0), treat = character(0)))
+    data.frame(
+      row   = seq_along(comps),
+      ctrl  = vapply(comps, `[[`, character(1), "ctrl"),
+      treat = vapply(comps, `[[`, character(1), "treat"),
+      stringsAsFactors = FALSE
+    )
+  })
+
+  observe({
+    comps <- rv$comparisons
+    if (length(comps) == 0) {
+      updateSelectInput(session, "comp_delete_idx", choices = character(0))
+      return()
     }
-    group_levels <- unique(grp)
-    if (length(group_levels) < 2) {
-      showNotification("Need at least two distinct groups.",
-                       type = "warning"); return()
-    }
-    ctrl_group <- group_levels[1]
-    ctrl_members  <- names(grp)[grp == ctrl_group]
-    comps <- list()
-    for (gl in group_levels[-1]) {
-      treat_members <- names(grp)[grp == gl]
-      for (c_s in ctrl_members) {
-        for (t_s in treat_members) {
-          comps[[length(comps) + 1]] <- list(ctrl = c_s, treat = t_s)
-        }
+    labels <- vapply(seq_along(comps), function(i) {
+      sprintf("%d: %s vs %s", i, comps[[i]]$treat, comps[[i]]$ctrl)
+    }, character(1))
+    updateSelectInput(session, "comp_delete_idx",
+                      choices = setNames(as.character(seq_along(comps)), labels))
+  })
+
+  observeEvent(input$comp_delete, {
+    idx <- suppressWarnings(as.integer(input$comp_delete_idx))
+    if (is.na(idx) || idx < 1 || idx > length(rv$comparisons)) return()
+    rv$comparisons[[idx]] <- NULL
+  })
+
+  # Expand group-level comparisons into pairwise sample comparisons,
+  # the form that scripts/07_logfc.R consumes.
+  effective_comparisons <- reactive({
+    if (length(rv$comparisons) == 0) return(cfg$comparisons)
+    out <- list()
+    for (cmp in rv$comparisons) {
+      ctrls  <- rv$groups[[cmp$ctrl]]  %||% character(0)
+      treats <- rv$groups[[cmp$treat]] %||% character(0)
+      for (cs in ctrls) for (ts in treats) {
+        out[[length(out) + 1L]] <- list(ctrl = cs, treat = ts)
       }
     }
-    rv$active_comparisons <- comps
-    showNotification(sprintf("Generated %d comparison(s); control group = %s.",
-                             length(comps), ctrl_group),
-                     type = "message")
-  })
-
-  output$active_comparisons_table <- renderTable({
-    comps <- rv$active_comparisons %||% cfg$comparisons
-    if (length(comps) == 0) return(data.frame())
-    do.call(rbind, lapply(comps, function(c) {
-      data.frame(ctrl = c$ctrl, treat = c$treat,
-                 stringsAsFactors = FALSE)
-    }))
+    out
   })
 
   # --------------------------------------------------------------------
@@ -676,7 +807,8 @@ server <- function(input, output, session) {
   # --------------------------------------------------------------------
   phase_a_df <- reactive({
     invalidateLater(5000, session)  # refresh periodically
-    samples <- if (!is.null(rv$sample_registry)) names(rv$sample_registry) else NULL
+    df <- rv$file_registry
+    samples <- if (!is.null(df) && nrow(df) > 0) unique(df$sample_id) else NULL
     scan_phase_a_status(cfg, samples = samples)
   })
 
@@ -686,11 +818,8 @@ server <- function(input, output, session) {
   })
 
   output$comparison_status_table <- renderTable({
-    # If the user built comparisons from groups, honour them; otherwise fall
-    # back to cfg$comparisons.
     eff_cfg <- cfg
-    if (!is.null(rv$active_comparisons))
-      eff_cfg$comparisons <- rv$active_comparisons
+    eff_cfg$comparisons <- effective_comparisons()
     enumerate_comparisons_status(eff_cfg)
   })
 
@@ -702,6 +831,19 @@ server <- function(input, output, session) {
 
   run_script <- function(path, label) {
     append_log(sprintf("[%s] running %s ...", label, basename(path)))
+
+    # Temporarily patch the global `cfg` so scripts 07/08/09 pick up the
+    # user's interactive sample registry and group-level comparisons.
+    old_cfg <- get("cfg", envir = globalenv())
+    patched <- old_cfg
+    reg <- sample_registry_nested()
+    if (!is.null(reg) && length(reg) > 0) patched$samples <- reg
+    eff <- effective_comparisons()
+    if (length(eff) > 0) patched$comparisons <- eff
+    assign("cfg", patched, envir = globalenv())
+
+    on.exit(assign("cfg", old_cfg, envir = globalenv()), add = TRUE)
+
     tryCatch({
       source(path, local = FALSE)
       append_log(sprintf("[%s] done", label))

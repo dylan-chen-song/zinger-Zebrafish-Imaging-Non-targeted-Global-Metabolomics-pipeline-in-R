@@ -13,35 +13,40 @@ If you want to work on files that are not listed in config.yaml, go to the
 Upload tab first, drop the .imzML + .ibd pairs, assign samples / groups and
 click Register.",
 
-  upload = "Files & Groups  (zero-copy)
-Pick imzML files from the machine that runs Shiny. Only the absolute path
-is sent back — nothing is uploaded, nothing is copied. Cardinal reads the
-file in place, so multi-GB MSI datasets are fine.
+  upload = "Files & Groups  (zero-copy, five stages)
 
-Requirements:
-  - The .imzML file and its paired .ibd file must share the same base name
-    and sit in the same directory (Cardinal pairs them by extension).
-  - The files must be visible to the R session running Shiny (i.e. on the
-    same machine, or a mounted share).
+Nothing is uploaded — only file paths are sent. Cardinal reads the imzML in
+place. .imzML + .ibd must share the same base name and live in the same
+directory.
 
-Two ways to add files:
-  1. Browse files — server-side file picker (shinyFiles). Navigate to your
-     data folder and tick one or more .imzML files.
-  2. Paste an absolute path into the text box and click Add. Useful if the
-     file is outside the default roots.
+1. Pool
+   Pick imzML files from the machine running Shiny via Browse files, or paste
+   an absolute path. Files join the pool but are not yet named/typed.
 
-After adding, each .imzML becomes one row with:
-  - detected mode (POS / NEG, guessed from the filename)
-  - editable sample name
-  - editable group label
-Click Register samples to activate the registry; the sidebar sample dropdown
-switches to your picked samples. Step 1 will then read from the registered
-path instead of config.yaml.
+2. Register
+   Pick a file from the pool dropdown, type the Sample ID you want to use
+   downstream, tick POS or NEG, click Register. The file leaves the pool and
+   joins the registry. Do this once per file — no automatic batch naming.
 
-Click Generate comparisons from groups to auto-build pairwise comparisons
-(first registered group is treated as the control).
+3. Registry
+   Shows every registered (sample_id, mode, file) row. Use the Row to remove
+   dropdown + Remove row button to delete a row. Deleting the last row of a
+   sample_id also prunes it from any group that referenced it.
 
-Clear list resets everything back to config.yaml.",
+4. Groups
+   A group is a NEW index into the registry — not a property attached to
+   a file. Give the group a name (e.g. CTRL), tick the sample IDs that
+   should belong to it, click Create group. A sample can live in multiple
+   groups; groups can be deleted with Delete group (this also removes any
+   comparisons that referenced the group).
+
+5. Comparisons
+   Pick a ctrl group and a treat group and click Add comparison. Under the
+   hood each comparison is expanded to pairwise sample pairs at Phase B
+   runtime. Use Remove to drop comparisons.
+
+The sidebar sample dropdown always mirrors the registry. When nothing is
+registered, the pipeline falls back to the samples declared in config.yaml.",
 
   s1 = "Step 1 - Import & bin
 Reads the imzML file and bins along the m/z axis at the configured ppm.

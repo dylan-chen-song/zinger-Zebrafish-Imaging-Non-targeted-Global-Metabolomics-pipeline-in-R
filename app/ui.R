@@ -62,57 +62,112 @@ ui <- fluidPage(
         # =========================================================
         tabPanel("Intro", guide_box("intro")),
 
-        # ---- Upload & groups ----
+        # ---- Files & groups ----
         tabPanel("Files & Groups",
           fluidRow(
             column(7,
-              h4("Pick imzML files from the machine running Shiny"),
-              helpText("Zero-copy: only the file PATH is sent back, the ",
-                       "imzML + ibd stay where they are. Cardinal will read ",
-                       "them in place. Both .imzML and .ibd must sit next to ",
-                       "each other with the same base name."),
+
+              # -- 1. Pool ------------------------------------------
+              h4("1. Add files to the pool"),
+              helpText("Only file paths are recorded. Cardinal reads the ",
+                       "imzML in place; .ibd must sit next to it."),
               if (requireNamespace("shinyFiles", quietly = TRUE))
                 shinyFiles::shinyFilesButton(
                   "pick_files", "Browse files",
-                  title   = "Select imzML files",
+                  title    = "Select imzML files",
                   multiple = TRUE,
-                  class   = "btn-primary")
+                  class    = "btn-primary")
               else
                 helpText("(install.packages('shinyFiles') to enable the ",
-                         "server-side file picker)"),
+                         "server-side picker)"),
               br(), br(),
-              h5("Or paste an absolute path"),
               fluidRow(
                 column(9, textInput("manual_path", NULL,
-                                    placeholder = "/abs/path/to/file.imzML")),
-                column(3, actionButton("add_manual_path", "Add",
+                                    placeholder = "Or paste an absolute path...")),
+                column(3, actionButton("add_manual_path", "Add to pool",
                                        width = "100%"))
               ),
-              br(),
-              actionButton("clear_uploads", "Clear list",
-                           class = "btn-warning"),
-              br(), br(),
               verbatimTextOutput("upload_status"),
+
+              # -- 2. Assign ---------------------------------------
               hr(),
-              h4("Detected samples"),
-              uiOutput("upload_registry_ui"),
-              br(),
+              h4("2. Name a pool file and register it"),
+              selectInput("pool_pick",
+                          "Pick a file from the pool",
+                          choices = character(0), width = "100%"),
               fluidRow(
-                column(6, actionButton("register_uploads",
-                                       "Register samples",
-                                       class = "btn-success",
-                                       width = "100%")),
-                column(6, actionButton("gen_comparisons",
-                                       "Generate comparisons from groups",
-                                       class = "btn-primary",
-                                       width = "100%"))
+                column(6, textInput("assign_sample_id", "Sample ID",
+                                    placeholder = "e.g. CTR_1")),
+                column(3, radioButtons("assign_mode", "Mode",
+                                        choices = c("POS", "NEG"),
+                                        inline = TRUE)),
+                column(3, br(),
+                       actionButton("assign_register", "Register",
+                                    class = "btn-success", width = "100%"))
               ),
+
+              # -- 3. Registry -------------------------------------
               hr(),
-              h4("Active sample registry"),
-              tableOutput("active_registry_table"),
+              h4("3. File registry"),
+              tableOutput("registry_table"),
+              fluidRow(
+                column(8, selectInput("registry_delete_idx",
+                                       "Row to remove",
+                                       choices = character(0),
+                                       width = "100%")),
+                column(4, br(),
+                       actionButton("registry_delete", "Remove row",
+                                    class = "btn-danger", width = "100%"))
+              ),
+
+              # -- 4. Groups ---------------------------------------
               hr(),
-              h4("Active comparisons"),
-              tableOutput("active_comparisons_table")
+              h4("4. Groups (indices into the registry)"),
+              helpText("A group is just a label attached to a set of sample IDs. ",
+                       "A sample can live in multiple groups; groups can be deleted."),
+              fluidRow(
+                column(6, textInput("group_name", "New group name",
+                                    placeholder = "e.g. CTRL / TREAT_A")),
+                column(6, br(),
+                       actionButton("group_create", "Create group",
+                                    class = "btn-primary", width = "100%"))
+              ),
+              uiOutput("group_members_ui"),
+              hr(),
+              h5("Existing groups"),
+              tableOutput("groups_table"),
+              fluidRow(
+                column(8, selectInput("group_delete_name",
+                                       "Group to remove",
+                                       choices = character(0),
+                                       width = "100%")),
+                column(4, br(),
+                       actionButton("group_delete", "Delete group",
+                                    class = "btn-danger", width = "100%"))
+              ),
+
+              # -- 5. Comparisons ----------------------------------
+              hr(),
+              h4("5. Comparisons (ctrl group vs treat group)"),
+              fluidRow(
+                column(4, selectInput("comp_ctrl",  "Control group",
+                                       choices = character(0), width = "100%")),
+                column(4, selectInput("comp_treat", "Treat group",
+                                       choices = character(0), width = "100%")),
+                column(4, br(),
+                       actionButton("comp_add", "Add comparison",
+                                    class = "btn-primary", width = "100%"))
+              ),
+              tableOutput("comparisons_table"),
+              fluidRow(
+                column(8, selectInput("comp_delete_idx",
+                                       "Comparison to remove",
+                                       choices = character(0),
+                                       width = "100%")),
+                column(4, br(),
+                       actionButton("comp_delete", "Remove",
+                                    class = "btn-danger", width = "100%"))
+              )
             ),
             column(5, guide_box("upload"))
           )
