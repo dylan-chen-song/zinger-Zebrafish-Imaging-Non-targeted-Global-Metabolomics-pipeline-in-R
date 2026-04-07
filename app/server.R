@@ -455,12 +455,27 @@ server <- function(input, output, session) {
   }
 
   # Guess a sample name from the filename.
-  # Heuristic: try the token sitting between the first underscore and _POS/_NEG.
+  # Strategy:
+  #   1. split the basename (without extension) by "_"
+  #   2. take everything before the first POS/NEG token (case-insensitive)
+  #   3. drop a leading all-digit token (the YYYYMMDD date prefix)
+  #   4. join the remainder with "_"
+  # Examples:
+  #   20251018_CTR_1_POS_A_...  -> CTR_1
+  #   20251023_M2_POS_...       -> M2
+  #   20251021_SAMPLE_4_POS_... -> SAMPLE_4
+  #   M2_POS.imzML              -> M2
   .guess_sample <- function(fn) {
     b <- tools::file_path_sans_ext(basename(fn))
-    m <- regmatches(b, regexpr("[A-Za-z0-9]+(?=_(POS|NEG))", b,
-                               perl = TRUE, ignore.case = TRUE))
-    if (length(m) == 0 || !nzchar(m[1])) b else m[1]
+    toks <- strsplit(b, "_", fixed = TRUE)[[1]]
+    mode_pos <- which(toupper(toks) %in% c("POS", "NEG"))
+    if (length(mode_pos) == 0) return(b)
+    prefix_toks <- toks[seq_len(mode_pos[1] - 1L)]
+    if (length(prefix_toks) == 0) return(b)
+    if (grepl("^[0-9]+$", prefix_toks[1]))
+      prefix_toks <- prefix_toks[-1]
+    if (length(prefix_toks) == 0) return(b)
+    paste(prefix_toks, collapse = "_")
   }
 
   # Append absolute paths to rv$uploads. Filters out non-imzML and files
