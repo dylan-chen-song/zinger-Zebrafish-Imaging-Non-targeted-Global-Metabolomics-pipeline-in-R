@@ -61,13 +61,13 @@ A status panel shows which `sample × mode × region` combinations are ready so 
 
 - **R** ≥ 4.3
 - **Bioconductor**: `Cardinal`
-- **CRAN**: `shiny`, `yaml`, `ggplot2`, `viridis`, `shinyjs`
+- **CRAN**: `shiny`, `yaml`, `ggplot2`, `viridis`, `shinyjs`, `shinyFiles`
 - **Phase B only**: `MetaboAnalystR`
 
 Install:
 
 ```r
-install.packages(c("shiny", "yaml", "ggplot2", "viridis", "shinyjs"))
+install.packages(c("shiny", "yaml", "ggplot2", "viridis", "shinyjs", "shinyFiles"))
 if (!requireNamespace("BiocManager", quietly = TRUE)) install.packages("BiocManager")
 BiocManager::install("Cardinal")
 # MetaboAnalystR (for Step 9):

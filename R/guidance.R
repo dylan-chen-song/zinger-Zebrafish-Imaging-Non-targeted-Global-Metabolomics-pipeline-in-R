@@ -13,21 +13,35 @@ If you want to work on files that are not listed in config.yaml, go to the
 Upload tab first, drop the .imzML + .ibd pairs, assign samples / groups and
 click Register.",
 
-  upload = "Upload & Groups
-Drag and drop your imzML files here. A matching .ibd file MUST be uploaded
-together with each .imzML (same base name, Cardinal needs both).
-Multi-GB files are fine; the Shiny upload limit is raised to 20 GB.
+  upload = "Files & Groups  (zero-copy)
+Pick imzML files from the machine that runs Shiny. Only the absolute path
+is sent back — nothing is uploaded, nothing is copied. Cardinal reads the
+file in place, so multi-GB MSI datasets are fine.
 
-After upload, each detected .imzML file becomes one row with:
+Requirements:
+  - The .imzML file and its paired .ibd file must share the same base name
+    and sit in the same directory (Cardinal pairs them by extension).
+  - The files must be visible to the R session running Shiny (i.e. on the
+    same machine, or a mounted share).
+
+Two ways to add files:
+  1. Browse files — server-side file picker (shinyFiles). Navigate to your
+     data folder and tick one or more .imzML files.
+  2. Paste an absolute path into the text box and click Add. Useful if the
+     file is outside the default roots.
+
+After adding, each .imzML becomes one row with:
   - detected mode (POS / NEG, guessed from the filename)
   - editable sample name
   - editable group label
 Click Register samples to activate the registry; the sidebar sample dropdown
-switches to your uploaded samples. Step 1 will then read from the uploaded
+switches to your picked samples. Step 1 will then read from the registered
 path instead of config.yaml.
 
 Click Generate comparisons from groups to auto-build pairwise comparisons
-(first registered group is treated as the control).",
+(first registered group is treated as the control).
+
+Clear list resets everything back to config.yaml.",
 
   s1 = "Step 1 - Import & bin
 Reads the imzML file and bins along the m/z axis at the configured ppm.

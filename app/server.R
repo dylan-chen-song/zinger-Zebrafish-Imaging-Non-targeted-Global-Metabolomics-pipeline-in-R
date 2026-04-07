@@ -37,8 +37,7 @@ server <- function(input, output, session) {
     upload_status_msg  = ""
   )
 
-  upload_dir <- file.path(cfg$output_dir, "uploads")
-  ensure_dir(upload_dir)
+  # No upload_dir — shinyFiles returns absolute paths we read in place.
 
   file_key <- reactive({
     req(input$sample, input$mode)
@@ -464,54 +463,84 @@ server <- function(input, output, session) {
     if (length(m) == 0 || !nzchar(m[1])) b else m[1]
   }
 
-  observeEvent(input$upload_files, {
-    req(input$upload_files)
-    df <- input$upload_files  # name, size, type, datapath
+  # Append absolute paths to rv$uploads. Filters out non-imzML and files
+  # whose sibling .ibd is missing.
+  .add_paths <- function(paths) {
+    paths <- unique(paths)
+    is_imzml <- grepl("\\.imz[mM][lL]$", paths)
+    ignored  <- paths[!is_imzml]          # silently drop .ibd / others
+    paths    <- paths[is_imzml]
+    if (length(paths) == 0 && length(ignored) == 0) return()
 
-    # Copy each upload to the persistent upload_dir under its original name,
-    # so that .imzML and .ibd end up side by side with matching base names.
-    n_copied <- 0L
-    for (i in seq_len(nrow(df))) {
-      dest <- file.path(upload_dir, df$name[i])
-      ok <- file.copy(df$datapath[i], dest, overwrite = TRUE)
-      if (isTRUE(ok)) n_copied <- n_copied + 1L
-    }
-
-    # Scan for all .imzML files currently in upload_dir (cumulative across
-    # drops, so users can add files incrementally).
-    imzmls <- list.files(upload_dir,
-                         pattern = "\\.imz[mM][lL]$",
-                         full.names = TRUE)
-    # Require a matching .ibd next to each .imzML.
-    has_ibd <- vapply(imzmls, function(f) {
+    has_ibd <- vapply(paths, function(f) {
       file.exists(sub("\\.imz[mM][lL]$", ".ibd", f)) ||
       file.exists(sub("\\.imz[mM][lL]$", ".IBD", f))
     }, logical(1))
-    missing_ibd <- imzmls[!has_ibd]
-    imzmls <- imzmls[has_ibd]
+    missing_ibd <- paths[!has_ibd]
+    paths       <- paths[has_ibd]
 
-    if (length(imzmls) == 0) {
-      rv$uploads <- NULL
-      rv$upload_status_msg <- sprintf(
-        "[upload] %d files received but no complete .imzML + .ibd pair yet.",
-        n_copied)
+    # Keep existing rows and add new distinct paths.
+    existing <- if (is.null(rv$uploads)) character(0) else rv$uploads$imzml
+    new_paths <- setdiff(paths, existing)
+
+    if (length(new_paths) == 0 && length(missing_ibd) == 0) {
+      rv$upload_status_msg <- "[files] nothing new to add."
       return()
     }
 
-    rv$uploads <- data.frame(
-      imzml        = imzmls,
-      basename     = basename(imzmls),
-      mode         = vapply(imzmls, .detect_mode, character(1)),
-      sample_guess = vapply(imzmls, .guess_sample, character(1)),
-      stringsAsFactors = FALSE
-    )
-    msg <- sprintf("[upload] %d files copied; %d complete imzML pair(s) detected.",
-                   n_copied, length(imzmls))
+    if (length(new_paths) > 0) {
+      new_df <- data.frame(
+        imzml        = new_paths,
+        basename     = basename(new_paths),
+        mode         = vapply(new_paths, .detect_mode,   character(1)),
+        sample_guess = vapply(new_paths, .guess_sample,  character(1)),
+        stringsAsFactors = FALSE
+      )
+      rv$uploads <- if (is.null(rv$uploads)) new_df else rbind(rv$uploads, new_df)
+    }
+
+    msg <- sprintf("[files] added %d path(s); total %d.",
+                   length(new_paths),
+                   if (is.null(rv$uploads)) 0L else nrow(rv$uploads))
     if (length(missing_ibd) > 0) {
-      msg <- paste0(msg, "\n[upload] waiting for .ibd next to: ",
+      msg <- paste0(msg, "\n[files] skipped (no sibling .ibd): ",
                     paste(basename(missing_ibd), collapse = ", "))
     }
     rv$upload_status_msg <- msg
+  }
+
+  # ---- shinyFiles server-side picker ----
+  if (requireNamespace("shinyFiles", quietly = TRUE)) {
+    shinyFiles::shinyFileChoose(
+      input, "pick_files",
+      roots = FILE_ROOTS,
+      filetypes = c("imzML", "imzml", "ibd")
+    )
+    observeEvent(input$pick_files, {
+      sel <- shinyFiles::parseFilePaths(FILE_ROOTS, input$pick_files)
+      if (nrow(sel) == 0) return()
+      .add_paths(as.character(sel$datapath))
+    })
+  }
+
+  # ---- manual path paste fallback ----
+  observeEvent(input$add_manual_path, {
+    p <- trimws(input$manual_path %||% "")
+    if (!nzchar(p)) return()
+    if (!file.exists(p)) {
+      rv$upload_status_msg <- sprintf("[files] path not found: %s", p)
+      return()
+    }
+    .add_paths(p)
+    updateTextInput(session, "manual_path", value = "")
+  })
+
+  observeEvent(input$clear_uploads, {
+    rv$uploads <- NULL
+    rv$sample_registry <- NULL
+    rv$sample_groups   <- NULL
+    rv$upload_status_msg <- "[files] list cleared."
+    updateSelectInput(session, "sample", choices = SAMPLE_NAMES)
   })
 
   output$upload_status <- renderText(rv$upload_status_msg)

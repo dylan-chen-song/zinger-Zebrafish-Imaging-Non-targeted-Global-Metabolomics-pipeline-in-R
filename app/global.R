@@ -27,10 +27,17 @@ message(sprintf("[app] project root: %s", .project_root))
 suppressPackageStartupMessages({
   library(shiny)
   library(yaml)
-  if (requireNamespace("shinyjs", quietly = TRUE)) library(shinyjs)
-  if (requireNamespace("DT", quietly = TRUE))      library(DT)
+  if (requireNamespace("shinyjs", quietly = TRUE))    library(shinyjs)
+  if (requireNamespace("DT", quietly = TRUE))         library(DT)
+  if (requireNamespace("shinyFiles", quietly = TRUE)) library(shinyFiles)
   library(ggplot2)
 })
+
+if (!requireNamespace("shinyFiles", quietly = TRUE)) {
+  warning("Package 'shinyFiles' is not installed. The server-side file ",
+          "picker will be unavailable; install with ",
+          "install.packages('shinyFiles').")
+}
 
 # Raise the Shiny upload size cap — imzML + ibd pairs are routinely multi-GB.
 options(shiny.maxRequestSize = 20 * 1024^3)  # 20 GB per request
@@ -53,3 +60,25 @@ REGION_NAMES <- if (is.null(cfg$regions)) "Brain" else names(cfg$regions)
 
 message(sprintf("[app] samples: %s", paste(SAMPLE_NAMES, collapse = ",")))
 message(sprintf("[app] regions: %s", paste(REGION_NAMES, collapse = ",")))
+
+# Roots exposed to the shinyFiles server-side file picker.
+# Uses cfg$data_dir by default, plus the user's home and (on Windows) drives.
+.build_roots <- function() {
+  r <- c()
+  if (!is.null(cfg$data_dir) && dir.exists(cfg$data_dir)) {
+    r <- c(r, data = cfg$data_dir)
+  }
+  r <- c(r, home = path.expand("~"))
+  if (.Platform$OS.type == "windows") {
+    drives <- paste0(LETTERS[1:26], ":/")
+    drives <- drives[file.exists(drives)]
+    if (length(drives)) {
+      names(drives) <- sub(":/$", "", drives)
+      r <- c(r, drives)
+    }
+  } else {
+    r <- c(r, root = "/")
+  }
+  r
+}
+FILE_ROOTS <- .build_roots()

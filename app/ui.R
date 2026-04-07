@@ -63,18 +63,35 @@ ui <- fluidPage(
         tabPanel("Intro", guide_box("intro")),
 
         # ---- Upload & groups ----
-        tabPanel("Upload",
+        tabPanel("Files & Groups",
           fluidRow(
             column(7,
-              h4("Drag and drop imzML files"),
-              helpText("Upload matching .imzML + .ibd file pairs. Both are ",
-                       "required (Cardinal needs the .ibd to be next to the ",
-                       ".imzML with the same base name)."),
-              fileInput("upload_files", NULL,
-                        multiple = TRUE,
-                        accept   = c(".imzML", ".imzml", ".ibd"),
-                        buttonLabel = "Browse / drop files",
-                        placeholder = "No files uploaded"),
+              h4("Pick imzML files from the machine running Shiny"),
+              helpText("Zero-copy: only the file PATH is sent back, the ",
+                       "imzML + ibd stay where they are. Cardinal will read ",
+                       "them in place. Both .imzML and .ibd must sit next to ",
+                       "each other with the same base name."),
+              if (requireNamespace("shinyFiles", quietly = TRUE))
+                shinyFiles::shinyFilesButton(
+                  "pick_files", "Browse files",
+                  title   = "Select imzML files",
+                  multiple = TRUE,
+                  class   = "btn-primary")
+              else
+                helpText("(install.packages('shinyFiles') to enable the ",
+                         "server-side file picker)"),
+              br(), br(),
+              h5("Or paste an absolute path"),
+              fluidRow(
+                column(9, textInput("manual_path", NULL,
+                                    placeholder = "/abs/path/to/file.imzML")),
+                column(3, actionButton("add_manual_path", "Add",
+                                       width = "100%"))
+              ),
+              br(),
+              actionButton("clear_uploads", "Clear list",
+                           class = "btn-warning"),
+              br(), br(),
               verbatimTextOutput("upload_status"),
               hr(),
               h4("Detected samples"),
