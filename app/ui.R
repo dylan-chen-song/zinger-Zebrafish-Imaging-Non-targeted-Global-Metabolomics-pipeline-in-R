@@ -9,11 +9,11 @@ guide_box <- function(key) {
 }
 
 # Phase A step panel scaffold.
-step_panel <- function(id, title, guide_key, body) {
+step_panel <- function(id, title, guide_key, ...) {
   tabPanel(
     title,
     fluidRow(
-      column(7, body),
+      column(7, tagList(...)),
       column(5, guide_box(guide_key),
              br(),
              h5("Status"),
