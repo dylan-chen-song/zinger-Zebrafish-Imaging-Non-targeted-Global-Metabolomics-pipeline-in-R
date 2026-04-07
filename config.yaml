@@ -1,0 +1,98 @@
+# =============================================================================
+# Zebrafish Spatial Metabolomics Pipeline - 配置文件
+# 本文件只存"不变的东西"：路径、文件注册表、算法超参数
+# 运行时决策（跑哪个样本、用什么背景剔除策略）在 00_run.R 中选择
+# =============================================================================
+
+# ── 路径 ──
+data_dir: "G:/FISH_IMZML"
+output_dir: "G:/MSI_Analysis_Results"
+checkpoint_dir: "G:/MSI_Analysis_Results/checkpoints"
+results_dir: "G:/MSI_Analysis_Results/FINAL_RESULTS"
+
+# ── 样本注册表 ──
+# 填一次，永不改。键名 = sample_name，值 = imzML文件名
+samples:
+  CTR:
+    POS: "20251018_CTR_1_POS_A_Analyte 1_CLMC_1.imzml"
+    NEG: "20251018_CTR_1_NEG_A_Analyte 1_CLMC_1.imzml"
+  M2:
+    POS: "20251023_M2_POS_A_Analyte 1_CLMC_1.imzml"
+    NEG: "20251023_M2_NEG_A_Analyte 1_CLMC_1.imzml"
+  T1:
+    POS: "20251108_T1_POS_A_Analyte 1_CLMC_1.imzml"
+    NEG: "20251108_T1_NEG_A_Analyte 1_CLMC_1.imzml"
+  S4:
+    POS: "20251021_SAMPLE_4_POS_A_Analyte 1_CLMC_1.imzml"
+    NEG: "20251021_SAMPLE_4_NEG_A_Analyte 1_CLMC_1.imzml"
+
+# ── Step 1: Import & Bin ──
+bin_ppm: 10
+chunk_size_mb: 50
+
+# ── Step 2: Downsample & Peak Pick ──
+grid_step: 10
+peak_snr: 3
+peak_sample_size: 0.2
+chunk_size_peak_mb: 20
+
+# ── Step 3: Feature Filter ──
+top_features: 5000
+
+# ── Step 5: SSC Clustering ──
+# k, s 由用户在 00_run.R 中指定（不同样本可能不同）
+clustering:
+  r: 2
+  weights: "gaussian"
+  top_features_export: 1000
+
+# ── Step 6: Region Extraction ──
+# 必须看完聚类图后手填 clusters
+# x_range / y_range 设 null 表示不限制
+# NEG 设 from_pos: true 表示复用对应POS的坐标
+regions:
+  Brain:
+    M2_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
+    T1_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
+    S4_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
+    CTR_POS:  { clusters: [6, 16],  x_range: [118, 125], y_range: [29, 39] }
+    M2_NEG:   { from_pos: true }
+    T1_NEG:   { from_pos: true }
+    S4_NEG:   { from_pos: true }
+    CTR_NEG:  { from_pos: true }
+
+# ── Step 7: logFC ──
+comparisons:
+  - { ctrl: "CTR", treat: "M2" }
+  - { ctrl: "M2",  treat: "T1" }
+  - { ctrl: "M2",  treat: "S4" }
+
+logfc:
+  pseudo_count: 1
+  ppm_tolerance: 10
+  target_tic: 1.0e+08
+  fc_threshold: 1
+
+# ── Step 8: Artifact Filter ──
+artifact:
+  raw_threshold: 20
+  gap_candidates: [0.006, 0.012, 0.024]
+  gap_tolerance: 0.002
+  min_consecutive: 5
+
+# ── Step 9: Mummichog ──
+mummichog:
+  organism: "dre_kegg"
+  p_value: 0.05
+  min_peaks: 20
+  version: "v2"
+
+# ── QC（可选） ──
+qc:
+  target_mzs:
+    - 325.1053
+    - 655.4691
+    - 659.5013
+    - 681.4838
+    - 772.5286
+    - 782.5667

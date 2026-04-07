@@ -1,0 +1,435 @@
+---
+title: "Zebrafish MSI Pipeline - 架构伪代码 v2"
+author: "Chen Song"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+> **本文档是逻辑蓝图，不是可执行代码。**
+
+
+# 用户交互模型
+
+用户只接触两个文件：
+
+| 文件 | 改的频率 | 内容 |
+|------|---------|------|
+| `config.yaml` | 一次 | 路径、文件注册表、全局超参数、区域定义 |
+| `00_run.R` | 每次跑之前 | 选哪个样本、哪个模式、背景策略、SSC参数 |
+
+`R/` 下的函数库和 `scripts/` 下的步骤脚本永远不需要用户编辑。
+
+
+# 00_run.R — 用户入口
+
+```r
+# =============================================================================
+# 🎛️ 运行控制面板 — 每次跑之前只改这里
+# =============================================================================
+
+SAMPLE <- "CTR"
+MODE   <- "POS"
+
+# ── 背景剔除策略：选一个 ──
+BG_METHOD <- "kmeans"           # "tic" 或 "kmeans"
+
+# 如果选了 "tic"，填这两个：
+BG_PROB      <- 0.32            # TIC分位数阈值
+BG_DIRECTION <- "below"         # "below"=保留低TIC(POS), "above"=保留高TIC(NEG)
+
+# 如果选了 "kmeans"，填这三个：
+BG_K                <- 8        # K-means 聚类数
+BG_SEED             <- 42       # 随机种子
+BG_TISSUE_CLUSTERS  <- c(3)     # 看完K-means图后填入组织对应的cluster编号
+
+# ── SSC聚类参数 ──
+SSC_K <- 20
+SSC_S <- 1
+
+# =============================================================================
+# 以下不需要改
+# =============================================================================
+
+cfg <- yaml::read_yaml("config.yaml")
+
+# 加载函数库
+source("R/utils.R")
+source("R/io.R")
+source("R/preprocess.R")
+source("R/clustering.R")
+source("R/region.R")
+source("R/logfc.R")
+source("R/artifact.R")
+source("R/mummichog.R")
+
+# 组装运行时参数（把用户选择打包成一个list，传给每个步骤）
+run_params <- list(
+  sample    = SAMPLE,
+  mode      = MODE,
+  key       = paste0(SAMPLE, "_", MODE),
+  bg        = list(method = BG_METHOD, prob = BG_PROB, direction = BG_DIRECTION,
+                   k = BG_K, seed = BG_SEED, tissue_clusters = BG_TISSUE_CLUSTERS),
+  ssc       = list(k = SSC_K, s = SSC_S, 
+                   r = cfg$clustering$r, weights = cfg$clustering$weights)
+)
+
+# 启动 Phase A（单样本处理）
+source("scripts/01_import_bin.R")
+source("scripts/02_downsample_peak.R")
+source("scripts/03_filter.R")
+
+# ⏸️  如果 BG_METHOD == "kmeans" 且第一次跑，到这里会生成K-means图
+#     看图后填入 BG_TISSUE_CLUSTERS，再重跑本文件
+
+source("scripts/04_clean.R")
+source("scripts/05_cluster.R")
+
+# ⏸️  到这里会生成SSC聚类图
+#     看图后填入 config.yaml → regions → clusters，再继续
+
+source("scripts/06_region_extract.R")
+
+message("✅ Phase A 完成: ", run_params$key)
+
+# ── Phase B: 跨样本比较（全部样本的Phase A跑完后执行一次） ──
+# source("scripts/07_logfc.R")
+# source("scripts/08_artifact_filter.R")
+# source("scripts/09_mummichog.R")
+```
+
+
+# ====================================================================
+# Phase A: 单样本处理流程
+# ====================================================================
+
+## scripts/01_import_bin.R
+
+```
+# 输入: cfg, run_params
+# 输出: mse (留在内存)
+# checkpoint: {key}_01_binned.rds (元信息标记，不存mse)
+
+imzml_file <- cfg$samples[[run_params$sample]][[run_params$mode]]
+imzml_path <- file.path(cfg$data_dir, imzml_file)
+
+mse <- import_mse(imzml_path, bin_ppm = cfg$bin_ppm, chunk_mb = cfg$chunk_size_mb)
+#   readImzML(memory=FALSE) → bin(ppm) → as("MSImagingExperiment")
+
+save_meta_checkpoint(run_params$key, "01", nrow(mse), ncol(mse))
+```
+
+
+## scripts/02_downsample_peak.R
+
+```
+# 输入: mse (内存)
+# 输出: mse_peaks, subset_idx
+# checkpoint: {key}_02_peaks.rds
+
+subset_idx <- downsample_2d(mse, step = cfg$grid_step)
+#   2D网格采样，POS/NEG统一
+
+mse_peaks <- peak_process(
+  mse[, subset_idx],
+  snr         = cfg$peak_snr,
+  sample_size = cfg$peak_sample_size,
+  chunk_mb    = cfg$chunk_size_peak_mb
+)
+#   normalize("tic") → peakProcess(SNR, sampleSize)
+
+save_checkpoint(key, "02_peaks", list(mse_peaks = mse_peaks, subset_idx = subset_idx))
+```
+
+
+## scripts/03_filter.R
+
+```
+# 输入: mse_peaks (内存或从checkpoint加载)
+# 输出: parts = list(spectra_mat, features_df, pixels_df)
+# checkpoint: {key}_03_filtered.rds
+
+parts <- deconstruct(mse_peaks)
+#   featureData → data.frame
+#   pixelData   → data.frame  
+#   spectra     → 普通矩阵（脱离matter后端）
+
+parts <- filter_top_features(parts, n = cfg$top_features)
+#   按 freq 列降序 → 取 top N
+#   同步切割 spectra_mat 的行和 features_df 的行
+
+save_checkpoint(key, "03_filtered", parts)
+```
+
+
+## scripts/04_clean.R — 背景剔除的策略分发在这里
+
+```
+# 输入: parts, run_params$bg
+# 输出: mse_final, index_chain
+# checkpoint: {key}_04_clean.rds
+
+# A. 坐标压缩
+parts$pixels_df <- compress_coords(parts$pixels_df)
+
+# B. 背景剔除 — 根据用户在 00_run.R 中的选择分发
+bg <- run_params$bg
+
+if (bg$method == "tic") {
+
+  keep_pixel_idx <- remove_bg_tic(parts$spectra_mat, 
+                                   prob = bg$prob, 
+                                   direction = bg$direction)
+  #   direction=="below": keep where TIC < quantile (POS: 背景TIC高)
+  #   direction=="above": keep where TIC > quantile (NEG: 背景TIC低)
+
+} else if (bg$method == "kmeans") {
+
+  # 第一次跑：bg$tissue_clusters 可能还没填
+  # → 生成K-means图后停下来，让用户看图填cluster编号
+  
+  km_result <- run_bg_kmeans(parts$spectra_mat, 
+                              k    = bg$k, 
+                              seed = bg$seed)
+  #   kmeans(t(spectra_mat), centers=k)
+  
+  # 导出分面图供用户查看
+  plot_kmeans_facets(km_result, parts$pixels_df, 
+                     out_dir = checkpoint_dir, key = key)
+  
+  if (length(bg$tissue_clusters) == 0) {
+    stop("⏸️  K-means图已生成，请查看后在 00_run.R 中填入 BG_TISSUE_CLUSTERS 再重跑")
+  }
+  
+  keep_pixel_idx <- which(km_result$cluster %in% bg$tissue_clusters)
+}
+
+# C. 同步切割 + log2 + 重组
+spectra_clean <- parts$spectra_mat[, keep_pixel_idx]
+pixels_clean  <- parts$pixels_df[keep_pixel_idx, ]
+
+spectra_log <- log2(replace(spectra_clean, is.na(spectra_clean), 0) + 1)
+
+mse_final <- reconstruct_mse(spectra_log, parts$features_df, pixels_clean)
+#   mz排序 → MassDataFrame → MSImagingExperiment → 强制重置colnames
+
+index_chain <- list(subset_idx = subset_idx, keep_pixel_idx = keep_pixel_idx)
+
+save_checkpoint(key, "04_clean", list(
+  mse_final   = mse_final,
+  index_chain = index_chain
+))
+```
+
+
+## scripts/05_cluster.R
+
+```
+# 输入: mse_final, run_params$ssc
+# 输出: ssc_result
+# checkpoint: {key}_05_ssc.rds
+
+ssc_result <- run_ssc(mse_final,
+                       k = run_params$ssc$k,
+                       r = run_params$ssc$r,
+                       s = run_params$ssc$s,
+                       weights = run_params$ssc$weights)
+#   spatialShrunkenCentroids(mse_final, ...)
+
+# 导出聚类图 + topFeatures CSV
+export_ssc_results(ssc_result, run_params, cfg)
+#   → PNG聚类图
+#   → Comprehensive_Features.csv
+
+save_checkpoint(key, "05_ssc", ssc_result)
+
+message("⏸️  请查看聚类图，将区域cluster编号填入 config.yaml → regions")
+```
+
+
+## scripts/06_region_extract.R
+
+```
+# 输入: mse (内存), ssc_result, index_chain, cfg$regions
+# 输出: mean_spectrum.csv, coords.rds (per region)
+# checkpoint: {key}_06_region_{name}.rds
+
+for (region_name in names(cfg$regions)) {
+  
+  region_cfg <- cfg$regions[[region_name]][[key]]
+  if (is.null(region_cfg)) next
+  
+  if (isTRUE(region_cfg$from_pos)) {
+    # ── NEG：直接复用POS坐标 ──
+    pos_key <- paste0(run_params$sample, "_POS")
+    pos_coords <- load_checkpoint(pos_key, paste0("06_region_", region_name))$coords
+    final_idx  <- match_coords_to_mse(pos_coords, coord(mse))
+    
+  } else {
+    # ── POS：双钥匙回溯 + 物理扩张 ──
+    target_pixels <- select_from_ssc(ssc_result,
+                                      clusters = region_cfg$clusters,
+                                      x_range  = region_cfg$x_range,
+                                      y_range  = region_cfg$y_range)
+    
+    anchor_coords <- backtrack(target_pixels, index_chain, coord(mse))
+    #   ssc[i] → small[keep_pixel_idx[i]] → mse[subset_idx[keep_pixel_idx[i]]]
+    
+    final_idx <- expand_and_match(anchor_coords, coord(mse), 
+                                   step = cfg$grid_step)
+    #   每个锚点向右下扩张 grid_step × grid_step
+    #   用坐标字符串匹配回mse像素索引
+  }
+  
+  # 提取 + 导出
+  mse_region <- mse[, final_idx]
+  avg_spec   <- featureApply(mse_region, mean)
+  
+  out <- list(
+    final_idx = final_idx,
+    coords    = coord(mse_region),
+    mean_spec = data.frame(mz = mz(mse), intensity = as.numeric(avg_spec))
+  )
+  
+  write.csv(out$mean_spec %>% filter(intensity > 0) %>% arrange(desc(intensity)),
+            file.path(results_dir, mode, paste0(key, "_", region_name, "_mean_spectrum.csv")),
+            row.names = FALSE)
+  
+  plot_validation(mse, final_idx, region_name, out_dir)
+  
+  save_checkpoint(key, paste0("06_region_", region_name), out)
+}
+```
+
+
+# ====================================================================
+# Phase B: 跨样本比较（全部 sample×mode 的 Phase A 完成后跑一次）
+# ====================================================================
+
+## scripts/07_logfc.R
+
+```
+# 输入: mean_spectrum CSV files, cfg$comparisons
+# 输出: logFC CSV per comparison × mode × region
+
+for (comp in cfg$comparisons) {
+  for (mode in c("POS", "NEG")) {
+    for (region in names(cfg$regions)) {
+      
+      ctrl_spec  <- read_mean_spectrum(comp$ctrl,  mode, region, cfg)
+      treat_spec <- read_mean_spectrum(comp$treat, mode, region, cfg)
+      
+      df <- compute_logfc(ctrl_spec, treat_spec,
+                           pseudo  = cfg$logfc$pseudo_count,
+                           ppm_tol = cfg$logfc$ppm_tolerance,
+                           tic     = cfg$logfc$target_tic)
+      #   TIC归一化 → PPM匹配 → 合并未匹配峰 → log2(treat/ctrl)
+      
+      tag <- sprintf("%s_vs_%s_%s_%s", comp$treat, comp$ctrl, mode, region)
+      write_logfc(df, tag, cfg$results_dir)
+    }
+  }
+}
+```
+
+
+## scripts/08_artifact_filter.R
+
+```
+# 输入: logFC CSV files
+# 输出: ANNOTATED / STRICT / RELAXED CSV + MetaboAnalyst格式
+
+for each logFC.csv {
+  
+  df <- annotate_artifacts(df_logfc,
+                            raw_threshold   = cfg$artifact$raw_threshold,
+                            gap_candidates  = cfg$artifact$gap_candidates,
+                            gap_tolerance   = cfg$artifact$gap_tolerance,
+                            min_consecutive = cfg$artifact$min_consecutive)
+  #   四层判定:
+  #     1. detection_type: both / ctrl_only / treat_only
+  #     2. signal_quality: reliable / suspect
+  #     3. is_comb_artifact: 梳齿等间隔检测（仅对suspect）
+  #     4. final_decision: keep / keep_low / remove
+  
+  write: ANNOTATED.csv, STRICT.csv, RELAXED.csv
+  
+  # 按方向拆分 MetaboAnalyst 输入
+  for direction in [ALL, UP, DOWN] {
+    df_ma <- format_metaboanalyst(df, 
+                                   threshold = cfg$logfc$fc_threshold,
+                                   direction = direction,
+                                   tier      = "strict")
+    write: {tag}_STRICT_{direction}.csv    # 列: m.z, t.score
+  }
+}
+```
+
+
+## scripts/09_mummichog.R
+
+```
+# 输入: MetaboAnalyst格式 CSV files
+# 输出: 通路分析结果
+
+jobs <- enumerate_jobs(cfg)
+#   3 comparisons × 2 modes × 3 directions = 18 jobs
+#   跳过文件不存在或峰数 < min_peaks 的
+
+for (job in jobs) {
+  run_mummichog(job$file, 
+                 mode     = job$ion_mode,
+                 organism = cfg$mummichog$organism,
+                 p_value  = cfg$mummichog$p_value,
+                 out_dir  = file.path(cfg$results_dir, "mummichog", job$tag))
+}
+```
+
+
+# ====================================================================
+# 运行顺序速查
+# ====================================================================
+
+```
+# ── Phase A: 对每个 sample×mode 各跑一遍 ──
+
+第1轮: 填 00_run.R (SAMPLE/MODE/BG_METHOD/SSC参数) → 跑到 Step 3
+  ↓
+  如果 BG_METHOD=="kmeans": 看K-means图 → 填 BG_TISSUE_CLUSTERS → 重跑
+  ↓
+第2轮: 跑 Step 4-5 → 看SSC聚类图 → 填 config.yaml regions
+  ↓
+第3轮: 跑 Step 6
+
+重复以上，直到 8 个 sample×mode 全部完成。
+
+# ── Phase B: 跑一次 ──
+
+取消 07/08/09 的注释 → 跑一次
+```
+
+
+# ====================================================================
+# Checkpoint 依赖关系
+# ====================================================================
+
+```
+01_binned (元信息)  ←  mse 在内存中（不可序列化）
+    ↓
+02_peaks            ←  依赖 mse 内存
+    ↓
+03_filtered         ←  可独立加载（纯矩阵）
+    ↓
+04_clean            ←  可独立加载（mse_final已序列化）
+    ↓
+05_ssc              ←  可独立加载
+    ↓
+06_region_*         ←  依赖 mse 内存 + 05_ssc
+    ↓
+07-09               ←  只依赖CSV，完全独立
+```
+
+Session断开后的恢复策略：
+- 如果还在 Step 1-3：必须从 Step 1 重跑（mse在内存里丢了）
+- 如果已过 Step 4：Step 5 可以独立跑（mse_final已存盘）
+- 如果需要跑 Step 6：需要mse在内存 → 从 Step 1 重跑，但 Step 2-5 会被checkpoint跳过
+- Phase B：随时可跑

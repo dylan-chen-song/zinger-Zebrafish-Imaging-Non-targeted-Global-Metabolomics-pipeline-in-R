@@ -1,0 +1,745 @@
+---
+title: "20260129斑马鱼空间代谢组v3"
+author: "202300700289 Chen Song"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = F)
+```
+
+
+# Chunk 1 原始数据导入
+配置内存，环境，这一步比较吃硬盘读写速度
+
+加载包
+```{r, cache = TRUE}
+library(Cardinal)
+library(tidyverse)
+```
+
+导入
+```{r, cache = TRUE}
+# Set verbose to see progress
+setCardinalVerbose(TRUE) 
+
+# 加载文件路径和导出路径
+DATA_DIR <- "G:/FISH_IMZML"
+OUTPUT_DIR <- "G:/MSI_Analysis_Results/Cardinal_Analysis"
+dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
+
+# 文件名，文件应该在加载文件路径下。这四个路径名字是根据这个工程设的
+files <- list(
+  M2_pos = file.path(DATA_DIR, "20251023_M2_POS_A_Analyte 1_CLMC_1.imzml"),
+  S4_pos = file.path(DATA_DIR, "20251021_SAMPLE_4_POS_A_Analyte 1_CLMC_1.imzml"),
+  M2_neg = file.path(DATA_DIR, "20251023_M2_NEG_A_Analyte 1_CLMC_1.imzml"),
+  S4_neg = file.path(DATA_DIR, "20251021_SAMPLE_4_NEG_A_Analyte 1_CLMC_1.imzml")
+)
+
+options(Cardinal.chunksize = 50 * 1024^2)# 内存优化一下，防止爆内存
+
+message("\n=== 已导入，加载源文件。 ===\n")
+
+# 加载原始阵列
+mse_raw <- readImzML(files$S4_neg, memory = FALSE)
+
+# 自动识别像素数（对于 Arrays 对象，要用 length 而不是 ncol）
+actual_pixels <- length(mse_raw)
+message(sprintf("检测到 Processed 数据，包含像素: %d", actual_pixels))
+
+# 将 Processed 谱图对齐到统一网格
+# 我们使用 10 ppm 的分辨率进行分桶对齐
+message("正在进行 10 ppm 分桶对齐 ")
+
+mse <- mse_raw |>
+  bin(res = 10, units = "ppm") |>
+  as("MSImagingExperiment") 
+
+# 检查ncol,不能是0
+n_pixels <- ncol(mse)
+message(sprintf("对齐完成！矩阵列数 (Pixels): %d", n_pixels))
+
+```
+# Chunk 2
+```{r}
+
+message("=== 从 POS 提取 Brain 物理坐标 ===\n")
+
+brain_coords <- list()
+
+for (sample_name in c("M2", "T1")) {
+  rds_path <- file.path(OUTPUT_DIR, paste0(sample_name, "_POS_Brain_coords.rds"))
+  if (!file.exists(rds_path)) stop(sprintf("❌ 找不到 %s", rds_path))
+  
+  brain_coords[[sample_name]] <- readRDS(rds_path)
+  
+  message(sprintf("  %s Brain: %d 个坐标 (x: %d-%d, y: %d-%d)",
+                  sample_name,
+                  nrow(brain_coords[[sample_name]]),
+                  min(brain_coords[[sample_name]]$x), max(brain_coords[[sample_name]]$x),
+                  min(brain_coords[[sample_name]]$y), max(brain_coords[[sample_name]]$y)))
+}
+
+message("\n✅ POS 坐标提取完成")
+```
+# Chunk 3 降采样与寻峰
+降采样独立于C2，可调参。2证明了网格算法能用。
+```{r, cache = TRUE}
+options(Cardinal.chunksize = 20 * 1024^2)
+# 1. 变量得在：
+if (!exists("mse")) stop("没加载 mse ")
+
+# 2.降采样，不然内存要炸
+# 举例子：by=20: 每 20 个点取 1 个。数据量变成原本的 1/20。
+message("正在执行降采样")
+subset_idx <- seq(1, ncol(mse), by=10) 
+mse_small <- mse[, subset_idx]
+message("降采样结束")
+
+# 3. 寻峰 (Peak Picking)
+message("寻峰...")
+mse_norm <- normalize(mse_small, method="tic")
+mse_peaks <- peakProcess(mse_norm, SNR=3, sampleSize=0.2)
+
+# ==================================================
+# 💾 【存档点】
+# ==================================================
+message("💾 [存档中] 正在保存中间结果 'mse_peaks.rds' ...")
+saveRDS(mse_peaks, file.path(OUTPUT_DIR, "checkpoint_M2_peaks_small.rds"))
+message("存档成功！!")
+```
+
+# Chunk 4 特征筛选
+```{r}
+# ==================================================
+#啊千万别用 mse_tissue 跑聚类，会报错!!!！一定要用重组后的 mse_final。
+# ==========================================
+# 📂 1. 配置与读取(如果是从前面跑过来，就从步骤2开始跑)
+# ==========================================
+checkpoint_file <- "G:/MSI_Analysis_Results/Cardinal_Analysis/NEGS4checkpoint_M2_peaks_small.rds"
+OUTPUT_DIR      <- "G:/MSI_Analysis_Results/Cardinal_Analysis"
+
+message("📂 正在读取数据: ", checkpoint_file)
+if(!dir.exists(OUTPUT_DIR)) dir.create(OUTPUT_DIR, recursive = TRUE)
+
+# 读取原始对象
+mse_peaks <- readRDS(checkpoint_file)
+message("✅ 数据读取成功！")
+```
+
+
+```{r}
+# ==========================================
+# 🏗️ 2. 暴力拆解 (Deconstruction)
+# ==========================================
+message("🔨 正在拆解对象零件...")
+
+# A. 提取原始特征表 (FeatureData)
+# ------------------------------------
+# 无论它是 fData 还是 rowData，我们都把它强行提出来变成普通的 DataFrame
+raw_features_df <- as.data.frame(featureData(mse_peaks))
+
+# B. 提取原始坐标表 (PixelData)
+# ------------------------------------
+raw_pixels_df   <- pixelData(mse_peaks)
+
+# C. 提取原始数据矩阵 (Spectra)
+# ------------------------------------
+# 这一步可能会花一点时间，因为要从硬盘拉取数据
+message("   - 提取光谱矩阵 (可能需要几秒钟)...")
+raw_spectra_mat <- spectra(mse_peaks)
+
+message("✅ 拆解完成！现在我们手上有三个独立的零件。")
+
+# ==========================================
+# 🧠 3. 手动筛选 Top 5000 (Manual Filtering)
+# ==========================================
+message("️ [Safe Mode] 正在筛选 Top 5000 特征...")
+
+# 1. 确定要保留的行号 (Indices)
+if("freq" %in% colnames(raw_features_df)) {
+  # 如果有频率列，按频率排序
+  target_count <- min(5000, nrow(raw_features_df))
+  keep_idx <- order(raw_features_df$freq, decreasing = TRUE)[1:target_count]
+} else {
+  # 如果没有，直接取前 5000
+  message("⚠️ 未找到 freq 列，默认取前 5000 个...")
+  keep_idx <- 1:min(5000, nrow(raw_features_df))
+}
+
+# 2. 手动切割零件 (不再操作 mse_peaks 对象！)
+# ------------------------------------
+# 切割特征表
+clean_features_df <- raw_features_df[keep_idx, ]
+
+# 切割矩阵 (只保留 Top 5000 的行)
+clean_spectra_mat <- raw_spectra_mat[keep_idx, ]
+
+message("✅ 零件切割完成。保留特征数: ", nrow(clean_features_df))
+
+
+```
+
+
+
+# Chunk 5 清洗，对象重组
+剔除背景，对数变换，加一步组装mse_final来让我们每次调参不用从头运行，而且解决了一些bug。
+```{r}
+# ==========================================
+# ⚡ 4. 双重清洗：坐标修复 + 背景剔除 (Optimization)
+# ==========================================
+message("⚡ 正在同时进行坐标修复与背景剔除...")
+
+# --- 参数 ---
+bg_prob <- 0.65  # NEG模式：保留TIC前35%（高TIC=组织）
+
+# --- A. 坐标修复 ---
+x_vals  <- raw_pixels_df$x
+x_diffs <- diff(sort(unique(x_vals)))
+x_step  <- min(x_diffs[x_diffs > 0])
+if(length(x_step) == 0 || x_step < 1) x_step <- 1
+
+# 压缩坐标
+raw_pixels_df$x <- as.integer((raw_pixels_df$x - min(raw_pixels_df$x)) / x_step + 1)
+raw_pixels_df$y <- as.integer((raw_pixels_df$y - min(raw_pixels_df$y)) / x_step + 1)
+
+# --- B. 背景剔除 (TIC Filtering) ---
+# NEG模式：组织TIC高，背景TIC低 → 保留 > threshold
+tic_values <- colSums(clean_spectra_mat, na.rm = TRUE)
+bg_threshold <- quantile(tic_values, probs = bg_prob)
+keep_pixel_idx <- which(tic_values > bg_threshold)
+
+message("   - 原始像素数: ", ncol(clean_spectra_mat))
+message("   - 背景阈值: ", round(bg_threshold, 2))
+message("   - 保留组织像素: ", length(keep_pixel_idx))
+
+# --- C. 同步切割 (Sync Subsetting) ---
+clean_spectra_mat <- clean_spectra_mat[, keep_pixel_idx]
+raw_pixels_df     <- raw_pixels_df[keep_pixel_idx, ]
+
+message("✅ 数据清洗完毕 (坐标已修，背景已去)。")
+
+# ==========================================
+# 📉 5. 预处理 (Log 变换)
+# ==========================================
+message("📉 正在对清洗后的矩阵进行 Log2 变换...")
+
+clean_spectra_mat[is.na(clean_spectra_mat)] <- 0
+clean_log_mat <- log2(clean_spectra_mat + 1)
+
+# ==========================================
+# ♻️ 6. 重新组装 (Reconstruction - Clean & Sorted)
+# ==========================================
+message("👻 正在组装最终的纯净对象...")
+
+# 1. 准备特征数据 (FeatureData)
+col_names <- colnames(clean_features_df)
+mz_col <- grep("mz", col_names, ignore.case = TRUE, value = TRUE)[1]
+if (is.na(mz_col)) {
+  raw_mz <- clean_features_df[, 1]
+} else {
+  raw_mz <- clean_features_df[[mz_col]]
+}
+
+# 2. 排序 (Cardinal 要求 m/z 从小到大)
+sort_order <- order(raw_mz)
+
+# 3. 对零件进行重排
+sorted_mz <- raw_mz[sort_order]
+sorted_spectra <- clean_log_mat[sort_order, ]
+sorted_features_df <- clean_features_df[sort_order, ]
+
+# 4. 创建 VIP 特征表
+final_feature_data <- MassDataFrame(mz = sorted_mz)
+if ("freq" %in% col_names) final_feature_data$freq <- sorted_features_df$freq
+
+# 5. 最终组装
+mse_final <- MSImagingExperiment(
+  SimpleList(intensity = sorted_spectra),
+  featureData = final_feature_data,
+  pixelData = raw_pixels_df,
+  metadata = metadata(mse_peaks)
+)
+
+# 防报错补丁
+colnames(mse_final) <- paste0("p", 1:ncol(mse_final))
+
+message("✅ 完美对象 mse_final 组装成功！")
+print(mse_final)
+
+bp_tag <- paste0("bg", bg_prob*100, "_top", nrow(clean_features_df)/1000, "k")
+
+# ==========================================
+# 💾 保存 index_chain（双钥匙）
+# ==========================================
+saveRDS(list(
+  subset_idx = subset_idx,       # 来自 Chunk 3 降采样
+  keep_pixel_idx = keep_pixel_idx # 本 Chunk 背景剔除
+), file.path(OUTPUT_DIR, "index_chain.rds"))
+
+message("💾 index_chain.rds 已保存")
+```
+
+
+# Chunk 6.1 无监督聚类，生图
+# 6.1.1 无监督聚类
+```{r}
+# ==========================================
+# 🚀 7. 聚类
+# ==========================================
+target_k <- 25
+
+# 注意：这里我们用的是 mse_final，而不是 mse_tissue
+message(sprintf("🚀 开始对 mse_final 进行聚类 (k=%d, r=2)...", target_k))
+
+ssc_final <- spatialShrunkenCentroids(mse_final, 
+                                      r = 2, 
+                                      k = target_k, 
+                                      s = 0, 
+                                      weights = "gaussian")
+
+message("🎉 聚类成功！(这次是彻底的重构，不会有长度报错)")
+```
+
+## 6.1.2 Save
+```{r}
+# ==========================================
+# 💾 8. 自动化存档
+# ==========================================
+
+# 1. 依然是这个通用的安全命名函数 (只需运行一次)
+get_safe_path <- function(path) {
+  new_path <- path; i <- 0
+  while (file.exists(new_path)) { 
+    i <- i + 1; 
+    new_path <- sub("(\\.[^.]+)$", paste0("(", i, ")\\1"), path) 
+  }
+  return(new_path)
+}
+
+# 2. 构造包含 k 和 bg 的基础信息
+# 格式示例: SSC_M2NEG_k25_bg35_20260125.rds
+base_info <- paste0("SSC_Final_k", target_k, 
+                    "_bg", (bg_prob * 100), 
+                    "_", format(Sys.Date(), "%Y%m%d"))
+
+# 3. 保存模型
+rds_file <- get_safe_path(file.path(OUTPUT_DIR, paste0(base_info, ".rds")))
+saveRDS(ssc_final, rds_file)
+
+message("💾 [第8部分] 模型已存档: ", basename(rds_file))
+```
+
+## 6.1.3 CreatePicture
+```{r}
+# ==========================================
+# 🎨 9. 最终出图 (自动适配 k 值版)
+# ==========================================
+OUTPUT_DIR <- "G:/MSI_Analysis_Results/Cardinal_Analysis"
+# 图片名字设置
+img_filename <- paste0("Final_Result_k", target_k, ".png")
+csv_filename <- paste0("Final_Features_k", target_k, ".csv")
+img_file <- get_safe_path(file.path(OUTPUT_DIR, paste0(base_info, ".png")))
+csv_file <- get_safe_path(file.path(OUTPUT_DIR, paste0(base_info, ".csv")))
+
+
+message("🖼️ 正在保存最终图片...")
+
+# 1. 检查对象
+if (exists("ssc_final")) {
+  target_obj <- ssc_final
+} else if (exists("ssc_tissue")) {
+  target_obj <- ssc_tissue
+} else {
+  stop("❌ 找不到对象！请确认 Step 7 跑完了吗？")
+}
+
+# 2. 保存图片
+png(filename = img_file, width = 3000, height = 2000, res = 300)
+
+# ⚠️ 关键修改：model=list(k=target_k)
+# 这样它会自动画出 k=25 的图，而不是报错找不着 k=15
+print(image(target_obj, model=list(k=target_k), main=paste("Spatial Segmentation (k=", target_k, ")")))
+
+dev.off()
+message("🖼️ 图片已保存至: ", img_file)
+
+## 1. 提取更全的列表 (n 改大)
+# 这里我们一口气拿 500 个特征，宁可错杀，不能放过
+top_feats_comprehensive <- topFeatures(target_obj, 
+                                       model = list(k = target_k), 
+                                       n = 1000)
+
+# 2. 转换为数据框
+df_all_features <- as.data.frame(top_feats_comprehensive)
+
+# 3. 导出到 CSV
+# 建议文件名加上 'Comprehensive' 字样
+csv_full_file <- file.path(OUTPUT_DIR, paste0("Comprehensive_Features_k", target_k, ".csv"))
+write.csv(df_all_features, csv_full_file, row.names = FALSE)
+
+message("📄 搞定！500 个特征已经存入: ", csv_full_file)
+
+message("✅ Bro, 新的 k=", target_k, " 跑完了！快去看看到底分出了什么新花样！")
+```
+
+
+
+
+
+```{r}
+# =============================================================================
+# 05_region_extraction.R
+# 区域提取 - 使用预保存的索引链和注释配置
+# =============================================================================
+
+library(Cardinal)
+library(dplyr)
+library(ggplot2)
+library(BiocParallel)
+
+register(SerialParam())
+
+message("=== Region Extraction ===\n")
+
+# =============================================================================
+# 1. 加载配置和索引链
+# =============================================================================
+
+OUTPUT_DIR <- "G:/MSI_Analysis_Results/Cardinal_Analysis"
+
+# 加载索引链（来自 02_preprocessing.R）
+message("[1/8] Loading index chain...")
+index_chain <- readRDS(file.path(OUTPUT_DIR, "index_chain.rds"))
+subset_idx <- index_chain$subset_idx
+keep_pixel_idx <- index_chain$keep_pixel_idx
+
+message(sprintf("  subset_idx: %d entries", length(subset_idx)))
+message(sprintf("  keep_pixel_idx: %d entries", length(keep_pixel_idx)))
+
+# 加载注释配置（来自 04_cluster_annotation.R）
+message("[2/8] Loading cluster annotation...")
+cluster_annotation <- readRDS(file.path(OUTPUT_DIR, "cluster_annotation.rds"))
+
+# =============================================================================
+# 2. 选择目标区域
+# =============================================================================
+
+# ⚠️ 修改这里选择要提取的区域
+TARGET_REGION <- "Brain"
+
+region_config <- cluster_annotation[[TARGET_REGION]]
+TARGET_CLUSTERS <- region_config$clusters
+TARGET_X <- region_config$x_range  # 可能是 NULL
+TARGET_Y <- region_config$y_range  # 可能是 NULL
+
+message(sprintf("\n[3/8] Target region: %s", TARGET_REGION))
+message(sprintf("  Clusters: %s", paste(TARGET_CLUSTERS, collapse = ", ")))
+message(sprintf("  X range: %s", ifelse(is.null(TARGET_X), "ALL", paste(TARGET_X, collapse = "-"))))
+message(sprintf("  Y range: %s", ifelse(is.null(TARGET_Y), "ALL", paste(TARGET_Y, collapse = "-"))))
+
+# =============================================================================
+# 3. 验证索引链长度
+# =============================================================================
+
+message("\n[4/8] Verifying index chain...")
+
+n_ssc <- nrow(coord(ssc_final))
+if (length(keep_pixel_idx) != n_ssc) {
+  stop(sprintf("Index chain mismatch! keep_pixel_idx=%d, ssc_final=%d. Re-run 02_preprocessing.R",
+               length(keep_pixel_idx), n_ssc))
+}
+message(sprintf("  Verified: %d == %d", length(keep_pixel_idx), n_ssc))
+
+# =============================================================================
+# 4. 从 ssc_final 筛选目标区域
+# =============================================================================
+
+message("\n[5/8] Selecting pixels from ssc_final...")
+
+coords_ssc <- coord(ssc_final)
+cluster_labels <- ssc_final$class
+cluster_numeric <- as.integer(as.character(cluster_labels))
+
+# 聚类条件（必须）
+mask_cluster <- cluster_numeric %in% TARGET_CLUSTERS
+
+# 坐标条件（可选）
+if (!is.null(TARGET_X)) {
+  mask_x <- coords_ssc$x >= TARGET_X[1] & coords_ssc$x <= TARGET_X[2]
+} else {
+  mask_x <- TRUE
+}
+
+if (!is.null(TARGET_Y)) {
+  mask_y <- coords_ssc$y >= TARGET_Y[1] & coords_ssc$y <= TARGET_Y[2]
+} else {
+  mask_y <- TRUE
+}
+
+target_mask <- mask_cluster & mask_x & mask_y
+indices_in_ssc <- which(target_mask)
+
+message(sprintf("  Cluster filter: %d pixels", sum(mask_cluster)))
+message(sprintf("  Final selection: %d pixels", length(indices_in_ssc)))
+
+if (length(indices_in_ssc) == 0) {
+  stop("No pixels selected! Check cluster_annotation.rds")
+}
+
+# =============================================================================
+# 5. 双钥匙索引回溯
+# =============================================================================
+
+message("\n[6/8] Dual-key index backtracking...")
+
+# ssc_final[i] -> mse_small[keep_pixel_idx[i]] -> mse[subset_idx[...]]
+idx_in_small <- keep_pixel_idx[indices_in_ssc]
+idx_in_mse <- subset_idx[idx_in_small]
+
+message(sprintf("  ssc[%d] -> mse_small[%d-%d] -> mse[%d-%d]",
+                length(indices_in_ssc),
+                min(idx_in_small), max(idx_in_small),
+                min(idx_in_mse), max(idx_in_mse)))
+
+# 锚点物理坐标
+anchor_coords <- coord(mse)[idx_in_mse, ]
+message(sprintf("  Anchor X: %d - %d", min(anchor_coords$x), max(anchor_coords$x)))
+message(sprintf("  Anchor Y: %d - %d", min(anchor_coords$y), max(anchor_coords$y)))
+
+# =============================================================================
+# 6. 物理区域扩张
+# =============================================================================
+
+message("\n[7/8] Physical region expansion...")
+
+# 根据诊断结果：X 间距=10，Y 间距=1
+# X 方向需要扩张，Y 方向不需要
+STEP_X <- 10
+STEP_Y <- 1  # Y 方向不扩张
+
+expand_list <- vector("list", nrow(anchor_coords))
+for (i in seq_len(nrow(anchor_coords))) {
+  cx <- anchor_coords$x[i]
+  cy <- anchor_coords$y[i]
+  expand_list[[i]] <- expand.grid(
+    x = seq(cx, cx + STEP_X - 1),  # 向后扩展 10 个像素
+    y = cy                          # Y 不扩展
+  )
+}
+target_map <- unique(do.call(rbind, expand_list))
+message(sprintf("  Expanded to %d coordinates", nrow(target_map)))
+
+# 匹配
+all_coords <- coord(mse)
+keys_mse <- paste(all_coords$x, all_coords$y, sep = "_")
+keys_target <- paste(target_map$x, target_map$y, sep = "_")
+final_idx <- which(keys_mse %in% keys_target)
+
+message(sprintf("  Matched %d pixels in mse", length(final_idx)))
+
+# 验证
+matched_coords <- all_coords[final_idx, ]
+message(sprintf("  Final X: %d - %d", min(matched_coords$x), max(matched_coords$x)))
+message(sprintf("  Final Y: %d - %d", min(matched_coords$y), max(matched_coords$y)))
+
+# =============================================================================
+# 7. 提取数据
+# =============================================================================
+
+message("\n[8/8] Extracting spectra...")
+
+mse_region <- mse[, final_idx]
+message(sprintf("  Extracted: %d features x %d pixels", nrow(mse_region), ncol(mse_region)))
+
+# 验证非空
+test_tic <- colSums(spectra(mse_region))
+n_nonzero <- sum(test_tic > 0)
+message(sprintf("  Non-zero pixels: %d / %d (%.1f%%)", 
+                n_nonzero, length(test_tic), 100 * n_nonzero / length(test_tic)))
+
+if (n_nonzero == 0) {
+  stop("All pixels have zero intensity!")
+}
+
+# =============================================================================
+# 8. 导出
+# =============================================================================
+
+# 保存提取的子集对象
+region_file <- file.path(OUTPUT_DIR, sprintf("%s_mse_subset.rds", TARGET_REGION))
+saveRDS(mse_region, region_file)
+message(sprintf("\nSaved: %s", region_file))
+
+# 保存 final_idx 供后续使用
+saveRDS(final_idx, file.path(OUTPUT_DIR, sprintf("%s_final_idx.rds", TARGET_REGION)))
+
+# 计算平均光谱
+avg_spec <- featureApply(mse_region, mean)
+df_avg <- data.frame(
+  mz = mz(mse),
+  intensity = as.numeric(avg_spec)
+) %>%
+  filter(intensity > 0) %>%
+  arrange(desc(intensity))
+
+write.csv(df_avg, file.path(OUTPUT_DIR, sprintf("%s_mean_spectrum.csv", TARGET_REGION)), 
+          row.names = FALSE)
+
+# =============================================================================
+# 9. 可视化验证
+# =============================================================================
+
+message("\nGenerating validation plot...")
+
+is_selected <- seq_len(ncol(mse)) %in% final_idx
+df_plot <- data.frame(
+  x = all_coords$x,
+  y = all_coords$y,
+  region = ifelse(is_selected, TARGET_REGION, "Other")
+)
+
+set.seed(42)
+sample_idx <- c(which(is_selected), 
+                sample(which(!is_selected), min(20000, sum(!is_selected))))
+
+p <- ggplot(df_plot[sample_idx, ], aes(x = x, y = y, color = region)) +
+  geom_point(size = 0.3, alpha = 0.5) +
+  scale_color_manual(values = setNames(c("red", "gray80"), c(TARGET_REGION, "Other"))) +
+  coord_fixed() +
+  theme_minimal() +
+  labs(title = sprintf("%s Extraction Validation", TARGET_REGION),
+       subtitle = sprintf("Red = %d pixels", sum(is_selected)))
+
+ggsave(file.path(OUTPUT_DIR, sprintf("%s_Extraction_Validation.png", TARGET_REGION)), 
+       p, width = 12, height = 6, dpi = 150)
+
+message("\n=== SUCCESS ===")
+message(sprintf("Region: %s", TARGET_REGION))
+message(sprintf("Pixels: %d", length(final_idx)))
+message(sprintf("Output: %s/", OUTPUT_DIR))
+```
+
+
+
+
+
+
+```{r}
+# =============================================================================
+# 导出每个像素的完整光谱数据（处理稀疏矩阵）
+# =============================================================================
+
+library(Cardinal)
+library(dplyr)
+
+message("=== Exporting Per-Pixel Spectral Data ===\n")
+
+# =============================================================================
+# 1. 提取数据
+# =============================================================================
+message("[1/4] Extracting spectra...")
+
+mse_brain <- mse[, final_idx]
+coords_brain <- coord(mse_brain)
+mz_values <- mz(mse_brain)
+
+message(sprintf("  %d m/z features × %d pixels", nrow(mse_brain), ncol(mse_brain)))
+
+# =============================================================================
+# 2. 将稀疏矩阵转换为普通矩阵
+# =============================================================================
+message("[2/4] Converting sparse matrix to dense matrix...")
+message("  This may take a moment...")
+
+# 关键：使用 as.matrix() 将 matter sparse_mat 转换为普通 R 矩阵
+spec_matrix <- as.matrix(spectra(mse_brain))
+
+message(sprintf("  Converted: %d × %d", nrow(spec_matrix), ncol(spec_matrix)))
+message(sprintf("  Memory: %.1f MB", object.size(spec_matrix) / 1e6))
+
+# =============================================================================
+# 3. 转置并构建数据框
+# =============================================================================
+message("[3/4] Building pixel data frame...")
+
+# 转置：行=像素, 列=m/z
+pixel_matrix <- t(spec_matrix)
+
+# 构建完整数据框
+result_df <- data.frame(
+  pixel_id = seq_len(nrow(pixel_matrix)),
+  x = coords_brain$x,
+  y = coords_brain$y
+)
+
+# 合并强度数据
+intensity_df <- as.data.frame(pixel_matrix)
+colnames(intensity_df) <- paste0("mz_", round(mz_values, 4))
+
+result_df <- cbind(result_df, intensity_df)
+
+message(sprintf("  Result: %d rows × %d columns", nrow(result_df), ncol(result_df)))
+message(sprintf("  Memory: %.1f MB", object.size(result_df) / 1e6))
+
+# =============================================================================
+# 4. 导出
+# =============================================================================
+message("[4/4] Exporting...")
+
+# RDS（推荐，快速加载）
+rds_file <- file.path(OUTPUT_DIR, "Brain_PixelMatrix.rds")
+saveRDS(result_df, rds_file)
+message(sprintf("  RDS: %s (%.1f MB)", rds_file, file.size(rds_file)/1e6))
+
+# CSV（可选，如果文件不太大）
+if (object.size(result_df) < 500e6) {  # < 500MB 才存 CSV
+  csv_file <- file.path(OUTPUT_DIR, "Brain_PixelMatrix.csv")
+  write.csv(result_df, csv_file, row.names = FALSE)
+  message(sprintf("  CSV: %s (%.1f MB)", csv_file, file.size(csv_file)/1e6))
+} else {
+  message("  CSV skipped (file too large)")
+}
+
+# m/z 参考表
+mz_ref <- data.frame(
+  col_index = seq_along(mz_values),
+  col_name = paste0("mz_", round(mz_values, 4)),
+  mz = mz_values
+)
+write.csv(mz_ref, file.path(OUTPUT_DIR, "Brain_mz_reference.csv"), row.names = FALSE)
+
+message("\n=== Done ===")
+message(sprintf("Pixels: %d", nrow(result_df)))
+message(sprintf("m/z features: %d", length(mz_values)))
+
+# 清理大对象释放内存
+rm(spec_matrix, pixel_matrix, intensity_df)
+gc()
+```
+
+```{r}
+这一步的使用示例
+# 加载数据
+df <- readRDS("Brain_PixelMatrix.rds")
+
+# 提取坐标
+coords <- df[, c("pixel_id", "x", "y")]
+
+# 提取纯强度矩阵（去掉前3列）
+intensity_matrix <- as.matrix(df[, -(1:3)])
+
+# 像素间某个m/z的比较
+mz_col <- "mz_760.5861"
+pixel_intensities <- df[[mz_col]]
+
+# t-test: 比较两组像素
+group_a <- df$x < 260
+group_b <- df$x >= 260
+t.test(df[[mz_col]][group_a], df[[mz_col]][group_b])
+
+# 所有m/z的像素间相关性
+cor_matrix <- cor(intensity_matrix)
+```
+
