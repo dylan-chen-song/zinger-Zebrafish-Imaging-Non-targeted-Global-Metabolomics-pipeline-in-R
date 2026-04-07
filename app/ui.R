@@ -29,13 +29,24 @@ ui <- fluidPage(
   titlePanel(
     div(
       style = "display: flex; align-items: center; gap: 16px;",
-      if (file.exists(file.path("app", "www", "logo.png")) ||
-          file.exists(file.path("www", "logo.png")))
-        tags$img(src = "logo.png",
-                 height = "64px",
-                 alt = "ZINGER logo",
-                 style = "border-radius: 6px;")
-      else NULL,
+      local({
+        # Look for logo.svg first, then logo.png, in either app/www or www
+        # depending on where runApp() set the cwd.
+        candidates <- c("logo.svg", "logo.png")
+        disk_paths <- c(file.path("app", "www"), "www")
+        found <- NULL
+        for (p in disk_paths) {
+          for (c in candidates) {
+            if (file.exists(file.path(p, c))) { found <- c; break }
+          }
+          if (!is.null(found)) break
+        }
+        if (is.null(found)) NULL
+        else tags$img(src = found,
+                      height = "64px",
+                      alt = "ZINGER logo",
+                      style = "border-radius: 6px;")
+      }),
       div(
         tags$h1("ZINGER",
                 style = "margin: 0; font-weight: 700; letter-spacing: 2px;"),
