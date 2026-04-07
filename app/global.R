@@ -32,6 +32,9 @@ suppressPackageStartupMessages({
   library(ggplot2)
 })
 
+# Raise the Shiny upload size cap — imzML + ibd pairs are routinely multi-GB.
+options(shiny.maxRequestSize = 20 * 1024^3)  # 20 GB per request
+
 # Load config.
 cfg <- yaml::read_yaml("config.yaml")
 

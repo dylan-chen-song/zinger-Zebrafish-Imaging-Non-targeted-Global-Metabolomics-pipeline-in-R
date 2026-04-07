@@ -6,10 +6,11 @@
 #' Phase A runs have produced a mean_spectrum CSV.
 #'
 #' @return data.frame with columns: sample, mode, region, key, done, file
-scan_phase_a_status <- function(cfg) {
-  samples <- names(cfg$samples)
+scan_phase_a_status <- function(cfg, samples = NULL, regions = NULL) {
+  if (is.null(samples)) samples <- names(cfg$samples)
   modes   <- c("POS", "NEG")
-  regions <- if (is.null(cfg$regions)) "Brain" else names(cfg$regions)
+  if (is.null(regions))
+    regions <- if (is.null(cfg$regions)) "Brain" else names(cfg$regions)
 
   rows <- list()
   for (s in samples) {

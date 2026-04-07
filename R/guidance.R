@@ -8,7 +8,26 @@ GUIDANCE <- list(
   intro = "Zebrafish MSI Pipeline.
 Pick a sample and a mode in the sidebar, then run the Phase A steps one by one.
 Each step has a Run button and a short description of what it does.
-Long steps show a progress bar; do not close the window while a step is running.",
+Long steps show a progress bar; do not close the window while a step is running.
+If you want to work on files that are not listed in config.yaml, go to the
+Upload tab first, drop the .imzML + .ibd pairs, assign samples / groups and
+click Register.",
+
+  upload = "Upload & Groups
+Drag and drop your imzML files here. A matching .ibd file MUST be uploaded
+together with each .imzML (same base name, Cardinal needs both).
+Multi-GB files are fine; the Shiny upload limit is raised to 20 GB.
+
+After upload, each detected .imzML file becomes one row with:
+  - detected mode (POS / NEG, guessed from the filename)
+  - editable sample name
+  - editable group label
+Click Register samples to activate the registry; the sidebar sample dropdown
+switches to your uploaded samples. Step 1 will then read from the uploaded
+path instead of config.yaml.
+
+Click Generate comparisons from groups to auto-build pairwise comparisons
+(first registered group is treated as the control).",
 
   s1 = "Step 1 - Import & bin
 Reads the imzML file and bins along the m/z axis at the configured ppm.

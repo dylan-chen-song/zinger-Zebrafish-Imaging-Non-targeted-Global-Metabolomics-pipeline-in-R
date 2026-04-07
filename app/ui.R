@@ -62,6 +62,45 @@ ui <- fluidPage(
         # =========================================================
         tabPanel("Intro", guide_box("intro")),
 
+        # ---- Upload & groups ----
+        tabPanel("Upload",
+          fluidRow(
+            column(7,
+              h4("Drag and drop imzML files"),
+              helpText("Upload matching .imzML + .ibd file pairs. Both are ",
+                       "required (Cardinal needs the .ibd to be next to the ",
+                       ".imzML with the same base name)."),
+              fileInput("upload_files", NULL,
+                        multiple = TRUE,
+                        accept   = c(".imzML", ".imzml", ".ibd"),
+                        buttonLabel = "Browse / drop files",
+                        placeholder = "No files uploaded"),
+              verbatimTextOutput("upload_status"),
+              hr(),
+              h4("Detected samples"),
+              uiOutput("upload_registry_ui"),
+              br(),
+              fluidRow(
+                column(6, actionButton("register_uploads",
+                                       "Register samples",
+                                       class = "btn-success",
+                                       width = "100%")),
+                column(6, actionButton("gen_comparisons",
+                                       "Generate comparisons from groups",
+                                       class = "btn-primary",
+                                       width = "100%"))
+              ),
+              hr(),
+              h4("Active sample registry"),
+              tableOutput("active_registry_table"),
+              hr(),
+              h4("Active comparisons"),
+              tableOutput("active_comparisons_table")
+            ),
+            column(5, guide_box("upload"))
+          )
+        ),
+
         # ---- Step 1 ----
         step_panel("s1", "1. Import", "s1",
           fluidRow(

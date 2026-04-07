@@ -27,8 +27,18 @@ server <- function(input, output, session) {
     step_status = setNames(rep("pending", 6),
                            c("s1","s2","s3","s4","s5","s6")),
     logs = setNames(rep("", 6),
-                    c("s1","s2","s3","s4","s5","s6"))
+                    c("s1","s2","s3","s4","s5","s6")),
+
+    # Upload & registry state
+    uploads          = NULL,  # data.frame(imzml, basename, mode, sample_guess)
+    sample_registry  = NULL,  # named list: sample -> list(POS=path, NEG=path)
+    sample_groups    = NULL,  # named char: sample -> group
+    active_comparisons = NULL,# list of list(ctrl=, treat=)
+    upload_status_msg  = ""
   )
+
+  upload_dir <- file.path(cfg$output_dir, "uploads")
+  ensure_dir(upload_dir)
 
   file_key <- reactive({
     req(input$sample, input$mode)
@@ -66,7 +76,14 @@ server <- function(input, output, session) {
     rv$logs[["s1"]] <- ""
     withProgress(message = "Step 1 — Import & bin", value = 0.1, {
       tryCatch({
-        imzml <- file.path(cfg$data_dir, cfg$samples[[input$sample]][[input$mode]])
+        imzml <- if (!is.null(rv$sample_registry) &&
+                     !is.null(rv$sample_registry[[input$sample]]) &&
+                     !is.null(rv$sample_registry[[input$sample]][[input$mode]])) {
+          rv$sample_registry[[input$sample]][[input$mode]]
+        } else {
+          file.path(cfg$data_dir,
+                    cfg$samples[[input$sample]][[input$mode]])
+        }
         set_status("s1", sprintf("reading %s", basename(imzml)), "pending")
         rv$mse <- import_mse(imzml,
                              bin_ppm = cfg$bin_ppm,
@@ -427,11 +444,196 @@ server <- function(input, output, session) {
   })
 
   # --------------------------------------------------------------------
+  # Upload & group assignment
+  # --------------------------------------------------------------------
+
+  # Guess mode from the filename (case-insensitive).
+  .detect_mode <- function(fn) {
+    b <- basename(fn)
+    if      (grepl("_POS", b, ignore.case = TRUE)) "POS"
+    else if (grepl("_NEG", b, ignore.case = TRUE)) "NEG"
+    else                                           "POS"
+  }
+
+  # Guess a sample name from the filename.
+  # Heuristic: try the token sitting between the first underscore and _POS/_NEG.
+  .guess_sample <- function(fn) {
+    b <- tools::file_path_sans_ext(basename(fn))
+    m <- regmatches(b, regexpr("[A-Za-z0-9]+(?=_(POS|NEG))", b,
+                               perl = TRUE, ignore.case = TRUE))
+    if (length(m) == 0 || !nzchar(m[1])) b else m[1]
+  }
+
+  observeEvent(input$upload_files, {
+    req(input$upload_files)
+    df <- input$upload_files  # name, size, type, datapath
+
+    # Copy each upload to the persistent upload_dir under its original name,
+    # so that .imzML and .ibd end up side by side with matching base names.
+    n_copied <- 0L
+    for (i in seq_len(nrow(df))) {
+      dest <- file.path(upload_dir, df$name[i])
+      ok <- file.copy(df$datapath[i], dest, overwrite = TRUE)
+      if (isTRUE(ok)) n_copied <- n_copied + 1L
+    }
+
+    # Scan for all .imzML files currently in upload_dir (cumulative across
+    # drops, so users can add files incrementally).
+    imzmls <- list.files(upload_dir,
+                         pattern = "\\.imz[mM][lL]$",
+                         full.names = TRUE)
+    # Require a matching .ibd next to each .imzML.
+    has_ibd <- vapply(imzmls, function(f) {
+      file.exists(sub("\\.imz[mM][lL]$", ".ibd", f)) ||
+      file.exists(sub("\\.imz[mM][lL]$", ".IBD", f))
+    }, logical(1))
+    missing_ibd <- imzmls[!has_ibd]
+    imzmls <- imzmls[has_ibd]
+
+    if (length(imzmls) == 0) {
+      rv$uploads <- NULL
+      rv$upload_status_msg <- sprintf(
+        "[upload] %d files received but no complete .imzML + .ibd pair yet.",
+        n_copied)
+      return()
+    }
+
+    rv$uploads <- data.frame(
+      imzml        = imzmls,
+      basename     = basename(imzmls),
+      mode         = vapply(imzmls, .detect_mode, character(1)),
+      sample_guess = vapply(imzmls, .guess_sample, character(1)),
+      stringsAsFactors = FALSE
+    )
+    msg <- sprintf("[upload] %d files copied; %d complete imzML pair(s) detected.",
+                   n_copied, length(imzmls))
+    if (length(missing_ibd) > 0) {
+      msg <- paste0(msg, "\n[upload] waiting for .ibd next to: ",
+                    paste(basename(missing_ibd), collapse = ", "))
+    }
+    rv$upload_status_msg <- msg
+  })
+
+  output$upload_status <- renderText(rv$upload_status_msg)
+
+  # Per-row editor UI (regenerated whenever rv$uploads changes).
+  output$upload_registry_ui <- renderUI({
+    df <- rv$uploads
+    if (is.null(df) || nrow(df) == 0) {
+      return(helpText("No files uploaded yet."))
+    }
+    header <- fluidRow(
+      column(5, strong("file")),
+      column(1, strong("mode")),
+      column(3, strong("sample")),
+      column(3, strong("group"))
+    )
+    rows <- lapply(seq_len(nrow(df)), function(i) {
+      fluidRow(
+        column(5, tags$code(df$basename[i])),
+        column(1, tags$code(df$mode[i])),
+        column(3, textInput(paste0("upl_sample_", i), NULL,
+                            value = df$sample_guess[i])),
+        column(3, textInput(paste0("upl_group_", i),  NULL,
+                            value = df$sample_guess[i],
+                            placeholder = "group label"))
+      )
+    })
+    tagList(header, hr(), do.call(tagList, rows))
+  })
+
+  observeEvent(input$register_uploads, {
+    df <- rv$uploads
+    if (is.null(df) || nrow(df) == 0) {
+      showNotification("Nothing to register — upload files first.",
+                       type = "warning"); return()
+    }
+    reg    <- list()
+    groups <- c()
+    for (i in seq_len(nrow(df))) {
+      s <- trimws(input[[paste0("upl_sample_", i)]] %||% "")
+      g <- trimws(input[[paste0("upl_group_",  i)]] %||% "")
+      if (!nzchar(s)) next
+      if (is.null(reg[[s]])) reg[[s]] <- list()
+      reg[[s]][[df$mode[i]]] <- df$imzml[i]
+      if (nzchar(g)) groups[s] <- g
+    }
+    if (length(reg) == 0) {
+      showNotification("All sample names are empty.", type = "error"); return()
+    }
+    rv$sample_registry <- reg
+    rv$sample_groups   <- groups
+    updateSelectInput(session, "sample", choices = names(reg))
+    showNotification(sprintf("Registered %d sample(s).", length(reg)),
+                     type = "message")
+  })
+
+  output$active_registry_table <- renderTable({
+    reg <- rv$sample_registry
+    if (is.null(reg)) {
+      return(data.frame(source = "config.yaml",
+                        samples = paste(names(cfg$samples), collapse = ", "),
+                        stringsAsFactors = FALSE))
+    }
+    rows <- list()
+    for (s in names(reg)) {
+      for (m in names(reg[[s]])) {
+        rows[[length(rows) + 1]] <- data.frame(
+          sample = s, mode = m,
+          group  = if (is.null(rv$sample_groups[[s]])) "" else rv$sample_groups[[s]],
+          file   = basename(reg[[s]][[m]]),
+          stringsAsFactors = FALSE
+        )
+      }
+    }
+    do.call(rbind, rows)
+  })
+
+  # Build pairwise comparisons from groups: first group = control, rest = treat.
+  observeEvent(input$gen_comparisons, {
+    grp <- rv$sample_groups
+    if (is.null(grp) || length(grp) == 0) {
+      showNotification("Register samples with group labels first.",
+                       type = "warning"); return()
+    }
+    group_levels <- unique(grp)
+    if (length(group_levels) < 2) {
+      showNotification("Need at least two distinct groups.",
+                       type = "warning"); return()
+    }
+    ctrl_group <- group_levels[1]
+    ctrl_members  <- names(grp)[grp == ctrl_group]
+    comps <- list()
+    for (gl in group_levels[-1]) {
+      treat_members <- names(grp)[grp == gl]
+      for (c_s in ctrl_members) {
+        for (t_s in treat_members) {
+          comps[[length(comps) + 1]] <- list(ctrl = c_s, treat = t_s)
+        }
+      }
+    }
+    rv$active_comparisons <- comps
+    showNotification(sprintf("Generated %d comparison(s); control group = %s.",
+                             length(comps), ctrl_group),
+                     type = "message")
+  })
+
+  output$active_comparisons_table <- renderTable({
+    comps <- rv$active_comparisons %||% cfg$comparisons
+    if (length(comps) == 0) return(data.frame())
+    do.call(rbind, lapply(comps, function(c) {
+      data.frame(ctrl = c$ctrl, treat = c$treat,
+                 stringsAsFactors = FALSE)
+    }))
+  })
+
+  # --------------------------------------------------------------------
   # Phase B — cross-sample status + runners
   # --------------------------------------------------------------------
   phase_a_df <- reactive({
     invalidateLater(5000, session)  # refresh periodically
-    scan_phase_a_status(cfg)
+    samples <- if (!is.null(rv$sample_registry)) names(rv$sample_registry) else NULL
+    scan_phase_a_status(cfg, samples = samples)
   })
 
   output$phase_a_status_table <- renderTable({
@@ -440,7 +642,12 @@ server <- function(input, output, session) {
   })
 
   output$comparison_status_table <- renderTable({
-    enumerate_comparisons_status(cfg)
+    # If the user built comparisons from groups, honour them; otherwise fall
+    # back to cfg$comparisons.
+    eff_cfg <- cfg
+    if (!is.null(rv$active_comparisons))
+      eff_cfg$comparisons <- rv$active_comparisons
+    enumerate_comparisons_status(eff_cfg)
   })
 
   phaseB_log <- reactiveVal("")
