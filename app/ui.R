@@ -97,7 +97,7 @@ ui <- fluidPage(
                           choices = character(0), width = "100%"),
               fluidRow(
                 column(6, textInput("assign_sample_id", "Sample ID",
-                                    placeholder = "e.g. CTR_1")),
+                                    placeholder = "e.g. EXAMPLE_A")),
                 column(3, radioButtons("assign_mode", "Mode",
                                         choices = c("POS", "NEG"),
                                         inline = TRUE)),
@@ -127,7 +127,7 @@ ui <- fluidPage(
                        "A sample can live in multiple groups; groups can be deleted."),
               fluidRow(
                 column(6, textInput("group_name", "New group name",
-                                    placeholder = "e.g. CTRL / TREAT_A")),
+                                    placeholder = "e.g. GROUP_CTRL / GROUP_TREAT")),
                 column(6, br(),
                        actionButton("group_create", "Create group",
                                     class = "btn-primary", width = "100%"))

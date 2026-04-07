@@ -13,7 +13,7 @@ run_ssc <- function(mse_final, k = 20, r = 2, s = 1, weights = "gaussian") {
 #' Save the SSC object, a PNG segmentation image, and a topFeatures CSV.
 #'
 #' @param ssc_result   output of run_ssc
-#' @param key          e.g. "CTR_POS"
+#' @param key          e.g. "EXAMPLE_A_POS"
 #' @param k            the same k that was used (needed to pick the model)
 #' @param out_dir      directory to write into
 #' @param bg_tag       short string describing the bg method (for file naming)

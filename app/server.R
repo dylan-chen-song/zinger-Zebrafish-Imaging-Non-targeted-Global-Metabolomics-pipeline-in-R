@@ -462,10 +462,10 @@ server <- function(input, output, session) {
   #   3. drop a leading all-digit token (the YYYYMMDD date prefix)
   #   4. join the remainder with "_"
   # Examples:
-  #   20251018_CTR_1_POS_A_...  -> CTR_1
-  #   20251023_M2_POS_...       -> M2
-  #   20251021_SAMPLE_4_POS_... -> SAMPLE_4
-  #   M2_POS.imzML              -> M2
+  #   20251018_EXAMPLE_A_POS_A_...  -> EXAMPLE_A
+  #   20251023_EXAMPLE_B_POS_...    -> EXAMPLE_B
+  #   20251021_SAMPLE_4_POS_...     -> SAMPLE_4
+  #   EXAMPLE_C_POS.imzML           -> EXAMPLE_C
   .guess_sample <- function(fn) {
     b <- tools::file_path_sans_ext(basename(fn))
     toks <- strsplit(b, "_", fixed = TRUE)[[1]]

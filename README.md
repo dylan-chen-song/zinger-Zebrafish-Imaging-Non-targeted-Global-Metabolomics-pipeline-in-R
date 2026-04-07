@@ -93,9 +93,9 @@ checkpoint_dir: "G:/MSI_Analysis_Results/checkpoints"
 results_dir:    "G:/MSI_Analysis_Results/FINAL_RESULTS"
 
 samples:
-  CTR: { POS: "20251018_CTR_1_POS_..._CLMC_1.imzml",
-         NEG: "20251018_CTR_1_NEG_..._CLMC_1.imzml" }
-  M2:  { POS: "...", NEG: "..." }
+  EXAMPLE_A: { POS: "YYYYMMDD_EXAMPLE_A_POS.imzml",
+               NEG: "YYYYMMDD_EXAMPLE_A_NEG.imzml" }
+  EXAMPLE_B: { POS: "...", NEG: "..." }
   # ...
 
 bin_ppm: 10
@@ -105,9 +105,7 @@ peak_sample_size: 0.2
 top_features: 5000
 
 comparisons:
-  - { ctrl: "CTR", treat: "M2" }
-  - { ctrl: "M2",  treat: "T1" }
-  - { ctrl: "M2",  treat: "S4" }
+  - { ctrl: "EXAMPLE_A", treat: "EXAMPLE_B" }
 ```
 
 Edit `data_dir`, the `samples:` block, and `comparisons:` to match your

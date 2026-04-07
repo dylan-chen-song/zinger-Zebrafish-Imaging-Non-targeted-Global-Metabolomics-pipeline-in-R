@@ -96,8 +96,8 @@ reuse its coordinates directly instead of redoing the clustering.",
   phaseB = "Phase B - Cross-sample comparison
 Runs once all Phase A results exist. The status grid at the top shows which
 sample x mode x region combinations are ready. Each comparison
-(M2 vs CTR / T1 vs M2 / S4 vs M2) is run independently, followed by
-artifact filtering and mummichog pathway enrichment.
+(e.g. EXAMPLE_B vs EXAMPLE_A) is run independently, followed by artifact
+filtering and mummichog pathway enrichment.
 You can skip missing comparisons and only run the ready ones.",
 
   session = "Session history
