@@ -24,7 +24,27 @@ step_panel <- function(id, title, guide_key, ...) {
 
 ui <- fluidPage(
   if (requireNamespace("shinyjs", quietly = TRUE)) shinyjs::useShinyjs(),
-  titlePanel("Zebrafish MSI Pipeline"),
+
+  # ---- title bar: logo | ZINGER | by dylan song --------------------
+  titlePanel(
+    div(
+      style = "display: flex; align-items: center; gap: 16px;",
+      if (file.exists(file.path("app", "www", "logo.png")) ||
+          file.exists(file.path("www", "logo.png")))
+        tags$img(src = "logo.png",
+                 height = "64px",
+                 alt = "ZINGER logo",
+                 style = "border-radius: 6px;")
+      else NULL,
+      div(
+        tags$h1("ZINGER",
+                style = "margin: 0; font-weight: 700; letter-spacing: 2px;"),
+        tags$h5("by dylan song",
+                style = "margin: 0; color: #888; font-style: italic;")
+      )
+    ),
+    windowTitle = "ZINGER"
+  ),
 
   sidebarLayout(
 

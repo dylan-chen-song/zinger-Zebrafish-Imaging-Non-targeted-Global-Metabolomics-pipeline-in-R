@@ -1,0 +1,11 @@
+# Drop logo.png here.
+#
+# Shiny automatically serves everything in app/www/ at the root of the web
+# server. So a file at app/www/logo.png is accessed by the UI as "logo.png"
+# (see app/ui.R titlePanel).
+#
+# Recommended: square PNG, transparent background, at least 128x128.
+# The UI renders it at 64px height.
+#
+# If this file is missing, the title bar simply shows "ZINGER" + subtitle
+# with no image — nothing breaks.
