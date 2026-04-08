@@ -50,7 +50,7 @@ ui <- fluidPage(
       div(
         tags$h1("ZINGER",
                 style = "margin: 0; font-weight: 700; letter-spacing: 2px;"),
-        tags$h5("by dylan song",
+        tags$h5("By Dylan Song",
                 style = "margin: 0; color: #888; font-style: italic;")
       )
     ),
@@ -123,14 +123,25 @@ ui <- fluidPage(
               # -- 2. Assign ---------------------------------------
               hr(),
               h4("2. Name a pool file and register it"),
+              helpText("This step only indexes the file (name + mode + path). ",
+                       "The imzML is NOT loaded here; import happens in Step 1."),
               selectInput("pool_pick",
                           "Pick a file from the pool",
                           choices = character(0), width = "100%"),
+              # read-only property preview for the picked pool file
+              wellPanel(style = "background:#fafafa; padding:8px 12px; margin-bottom:10px;",
+                tags$div(tags$strong("basename: "),
+                         tags$span(textOutput("pool_pick_basename", inline = TRUE),
+                                   style = "font-family:monospace;")),
+                tags$div(tags$strong("path: "),
+                         tags$span(textOutput("pool_pick_path", inline = TRUE),
+                                   style = "font-family:monospace; color:#555;"))
+              ),
               fluidRow(
-                column(6, textInput("assign_sample_id", "Sample ID",
+                column(5, textInput("assign_sample_id", "Sample ID",
                                     placeholder = "e.g. EXAMPLE_A")),
-                column(3, radioButtons("assign_mode", "Mode",
-                                        choices = c("POS", "NEG"),
+                column(4, radioButtons("assign_mode", "Mode",
+                                        choices = c("POS", "NEG", "MIXED"),
                                         inline = TRUE)),
                 column(3, br(),
                        actionButton("assign_register", "Register",

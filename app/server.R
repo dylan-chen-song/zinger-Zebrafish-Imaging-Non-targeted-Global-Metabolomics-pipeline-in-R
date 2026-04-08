@@ -452,6 +452,7 @@ server <- function(input, output, session) {
     b <- basename(fn)
     if      (grepl("_POS", b, ignore.case = TRUE)) "POS"
     else if (grepl("_NEG", b, ignore.case = TRUE)) "NEG"
+    else if (grepl("MIX",  b, ignore.case = TRUE)) "MIXED"
     else                                           "POS"
   }
 
@@ -483,7 +484,9 @@ server <- function(input, output, session) {
   # 1. File pool — collect absolute paths to .imzML files
   # ====================================================================
 
-  # Add paths to the pool. Drops non-imzML and files missing a sibling .ibd.
+  # Add paths to the pool. Keeps .imzML only. Missing sibling .ibd is a
+  # warning, NOT a hard reject — pool is pure indexing, import happens in
+  # Step 1.
   .add_to_pool <- function(paths) {
     paths <- unique(paths)
     is_imzml <- grepl("\\.imz[mM][lL]$", paths)
@@ -494,10 +497,9 @@ server <- function(input, output, session) {
       file.exists(sub("\\.imz[mM][lL]$", ".IBD", f))
     }, logical(1))
     missing_ibd <- paths[!has_ibd]
-    paths       <- paths[has_ibd]
 
     new_paths <- setdiff(paths, rv$file_pool)
-    if (length(new_paths) == 0 && length(missing_ibd) == 0) {
+    if (length(new_paths) == 0) {
       rv$upload_status_msg <- "[pool] nothing new to add."
       return()
     }
@@ -506,7 +508,7 @@ server <- function(input, output, session) {
     msg <- sprintf("[pool] +%d  (pool now %d files)",
                    length(new_paths), length(rv$file_pool))
     if (length(missing_ibd) > 0) {
-      msg <- paste0(msg, "\n[pool] skipped (no sibling .ibd): ",
+      msg <- paste0(msg, "\n[pool] WARNING no sibling .ibd (Step 1 will fail): ",
                     paste(basename(missing_ibd), collapse = ", "))
     }
     rv$upload_status_msg <- msg
@@ -554,6 +556,16 @@ server <- function(input, output, session) {
                       selected = input$pool_pick %||% pool[1])
   })
 
+  # Read-only property preview for the currently picked pool file.
+  output$pool_pick_basename <- renderText({
+    p <- input$pool_pick
+    if (is.null(p) || !nzchar(p)) "(no file picked)" else basename(p)
+  })
+  output$pool_pick_path <- renderText({
+    p <- input$pool_pick
+    if (is.null(p) || !nzchar(p)) "-" else p
+  })
+
   # When the user switches pool selection, auto-populate guess fields.
   observeEvent(input$pool_pick, {
     p <- input$pool_pick
@@ -577,8 +589,8 @@ server <- function(input, output, session) {
     if (!nzchar(sid)) {
       showNotification("Please enter a sample ID.", type = "warning"); return()
     }
-    if (is.null(m) || !(m %in% c("POS","NEG"))) {
-      showNotification("Please pick POS or NEG.", type = "warning"); return()
+    if (is.null(m) || !(m %in% c("POS","NEG","MIXED"))) {
+      showNotification("Please pick POS, NEG or MIXED.", type = "warning"); return()
     }
 
     df <- rv$file_registry
