@@ -10,21 +10,16 @@ output_dir: "G:/MSI_Analysis_Results"
 checkpoint_dir: "G:/MSI_Analysis_Results/checkpoints"
 results_dir: "G:/MSI_Analysis_Results/FINAL_RESULTS"
 
-# ── 样本注册表 ──
-# 填一次，永不改。键名 = sample_name，值 = imzML文件名
+# ── 样本注册表 (示例; 推荐在 Shiny 的 Files & Groups 面板里动态注册) ──
+# 键名 = sample_name, 值 = imzML 文件名 (相对 data_dir)
+# 下面 EXAMPLE_A/B/... 只是占位符, 请替换或在 UI 中覆盖。
 samples:
-  CTR:
-    POS: "20251018_CTR_1_POS_A_Analyte 1_CLMC_1.imzml"
-    NEG: "20251018_CTR_1_NEG_A_Analyte 1_CLMC_1.imzml"
-  M2:
-    POS: "20251023_M2_POS_A_Analyte 1_CLMC_1.imzml"
-    NEG: "20251023_M2_NEG_A_Analyte 1_CLMC_1.imzml"
-  T1:
-    POS: "20251108_T1_POS_A_Analyte 1_CLMC_1.imzml"
-    NEG: "20251108_T1_NEG_A_Analyte 1_CLMC_1.imzml"
-  S4:
-    POS: "20251021_SAMPLE_4_POS_A_Analyte 1_CLMC_1.imzml"
-    NEG: "20251021_SAMPLE_4_NEG_A_Analyte 1_CLMC_1.imzml"
+  EXAMPLE_A:
+    POS: "YYYYMMDD_EXAMPLE_A_POS.imzml"
+    NEG: "YYYYMMDD_EXAMPLE_A_NEG.imzml"
+  EXAMPLE_B:
+    POS: "YYYYMMDD_EXAMPLE_B_POS.imzml"
+    NEG: "YYYYMMDD_EXAMPLE_B_NEG.imzml"
 
 # ── Step 1: Import & Bin ──
 bin_ppm: 10
@@ -47,25 +42,20 @@ clustering:
   top_features_export: 1000
 
 # ── Step 6: Region Extraction ──
-# 必须看完聚类图后手填 clusters
-# x_range / y_range 设 null 表示不限制
-# NEG 设 from_pos: true 表示复用对应POS的坐标
+# 推荐在 Shiny 的 Step 6 中交互式点选 cluster; 这里留的 YAML 只作批处理回落.
+# 规则: clusters=必填; x_range / y_range 设 null 或省略表示不限制;
+#       NEG 设 from_pos: true 表示复用对应 POS 的坐标.
 regions:
   Brain:
-    M2_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
-    T1_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
-    S4_POS:   { clusters: [5, 15],  x_range: [20, 40],   y_range: [0, 20] }
-    CTR_POS:  { clusters: [6, 16],  x_range: [118, 125], y_range: [29, 39] }
-    M2_NEG:   { from_pos: true }
-    T1_NEG:   { from_pos: true }
-    S4_NEG:   { from_pos: true }
-    CTR_NEG:  { from_pos: true }
+    EXAMPLE_A_POS: { clusters: [5, 15], x_range: null, y_range: null }
+    EXAMPLE_B_POS: { clusters: [5, 15], x_range: null, y_range: null }
+    EXAMPLE_A_NEG: { from_pos: true }
+    EXAMPLE_B_NEG: { from_pos: true }
 
 # ── Step 7: logFC ──
+# Shiny 里的 Comparisons 面板会覆盖这一段; 保留的示例仅作回落.
 comparisons:
-  - { ctrl: "CTR", treat: "M2" }
-  - { ctrl: "M2",  treat: "T1" }
-  - { ctrl: "M2",  treat: "S4" }
+  - { ctrl: "EXAMPLE_A", treat: "EXAMPLE_B" }
 
 logfc:
   pseudo_count: 1
